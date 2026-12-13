@@ -159,6 +159,145 @@ export interface Subscription {
     };
 }
 
+export type CallState = 'ringing' | 'accepted' | 'ended' | 'declined' | 'busy' | 'missed' | 'cancelled' | 'failed';
+
+export interface CallParticipant {
+    identity: string;
+    name: string | null;
+    is_caller: boolean;
+    status: 'ringing' | 'accepted' | 'declined' | 'busy' | 'missed' | 'cancelled' | 'left';
+    responded_at: string | null;
+    joined_at: string | null;
+    left_at: string | null;
+}
+
+export interface CallEvent {
+    seq: number;
+    type: 'ringing' | 'accepted' | 'declined' | 'busy' | 'missed' | 'cancelled' | 'joined' | 'left' | 'ended' | 'failed' | (string & {});
+    /** Who did it; null for PiShift Live itself (a timeout, the call ending on its own). */
+    identity: string | null;
+    /** The call's state after this event. */
+    state: CallState;
+    data: Record<string, unknown>;
+    at: string;
+}
+
+/** A voice or video call between people of one project. */
+export interface Call {
+    id: string;
+    state: CallState;
+    end_reason: string | null;
+    video: boolean;
+    room: string;
+    caller: string;
+    answered_by: string | null;
+    metadata: Record<string, unknown>;
+    ring_timeout_seconds: number;
+    ring_expires_at: string;
+    seq: number;
+    /** The caller first. */
+    participants: CallParticipant[];
+    /** Only from `calls.get()`. */
+    events?: CallEvent[];
+    created_at: string;
+    accepted_at: string | null;
+    ended_at: string | null;
+}
+
+/** What the caller's (or the answering callee's) app needs to join the call room. */
+export interface CallJoin {
+    token: string;
+    url: string;
+    room: string;
+    identity: string;
+    expires_at: string;
+}
+
+export interface CallWithJoin {
+    call: Call;
+    /** null when nobody joins (e.g. every callee was busy). */
+    join: CallJoin | null;
+}
+
+export interface CallPerson {
+    identity: string;
+    name?: string | null;
+}
+
+export interface StartCallParams {
+    caller: CallPerson;
+    /** 1 to 7 people. */
+    callees: CallPerson[];
+    video?: boolean;
+    /** Your own data, up to 4 KB of JSON. */
+    metadata?: Record<string, unknown>;
+    /** Seconds to ring, 10 to 120 (default 45). */
+    ring_timeout?: number;
+    /** Seconds the caller's join token is valid. */
+    ttl?: number;
+    /** A retry with the same key returns the first call instead of ringing again. */
+    idempotencyKey?: string;
+}
+
+export interface ListCallsParams {
+    /** A state, or "live" (ringing or talking) or "ended" (over). */
+    state?: CallState | 'live' | 'ended';
+    /** Only calls this person was in. */
+    identity?: string;
+    /** First UTC day, YYYY-MM-DD. */
+    from?: string;
+    /** Last UTC day, YYYY-MM-DD. */
+    to?: string;
+    page?: number;
+    per_page?: number;
+}
+
+export interface CallPage {
+    data: Call[];
+    meta: { current_page: number; per_page: number; total: number; last_page: number };
+}
+
+/**
+ * A ready push for the phones, on call.ringing (ring) and on call.accepted,
+ * call.cancelled and call.missed (stop ringing). Send it with your own FCM and
+ * APNs credentials to every device of each identity in `to`.
+ */
+export interface CallPush {
+    to: string[];
+    /** The call details, as strings (FCM data values must be strings). */
+    data: Record<string, string>;
+    /** FCM HTTP v1 message fields to merge in (add the token). */
+    fcm: { data: Record<string, string>; android: { priority: 'high'; ttl: string } };
+    /** APNs request headers and payload: a VoIP push to ring, a background push to stop. */
+    apns: { headers: Record<string, string>; payload: Record<string, unknown> };
+}
+
+export type CallWebhookEventName =
+    | 'call.ringing'
+    | 'call.accepted'
+    | 'call.declined'
+    | 'call.busy'
+    | 'call.missed'
+    | 'call.cancelled'
+    | 'call.ended'
+    | 'call.failed';
+
+/** A call webhook: sent right after the change, retried until the ring ends. */
+export interface CallWebhookEvent {
+    /** `call_{call id}_{seq}`: the same for every retry. */
+    id: string;
+    event: CallWebhookEventName;
+    created_at: string;
+    project: string;
+    /** Ignore events with a seq you have already passed. */
+    seq: number;
+    /** Who did it; null for PiShift Live itself. */
+    identity: string | null;
+    reason: string | null;
+    call: Call;
+    push?: CallPush;
+}
+
 export type WebhookEventName =
     | 'room_started'
     | 'room_finished'
@@ -168,6 +307,7 @@ export type WebhookEventName =
     | 'track_published'
     | 'track_unpublished'
     | 'ping'
+    | CallWebhookEventName
     | (string & {});
 
 export interface WebhookEvent {
@@ -185,4 +325,10 @@ export interface WebhookEvent {
         disconnect_reason?: string;
     };
     track?: { sid: string | null; type: string; source: string; muted: boolean };
+    /** Call events only: see CallWebhookEvent and isCallEvent(). */
+    seq?: number;
+    identity?: string | null;
+    reason?: string | null;
+    call?: Call;
+    push?: CallPush;
 }

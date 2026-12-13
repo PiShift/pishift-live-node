@@ -1,6 +1,6 @@
 import { ConnectionError, errorForStatus } from './errors.js';
 
-export const VERSION = '1.0.0';
+export const VERSION = '1.1.0';
 
 export type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
 
@@ -17,7 +17,7 @@ type Query = Record<string, string | number | undefined | null>;
 export class Http {
     constructor(private readonly options: HttpOptions) {}
 
-    async request<T>(method: string, path: string, query: Query = {}, body?: unknown): Promise<T> {
+    async request<T>(method: string, path: string, query: Query = {}, body?: unknown, extraHeaders: Record<string, string> = {}): Promise<T> {
         const params = new URLSearchParams();
         for (const [key, value] of Object.entries(query)) {
             if (value !== undefined && value !== null && value !== '') params.set(key, String(value));
@@ -29,6 +29,7 @@ export class Http {
             Authorization: `Bearer ${this.options.apiKey}`,
             Accept: 'application/json',
             'User-Agent': `pishift-live-node/${VERSION}`,
+            ...extraHeaders,
         };
         if (body !== undefined) headers['Content-Type'] = 'application/json';
 
