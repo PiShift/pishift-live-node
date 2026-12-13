@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { InvalidSignatureError } from './errors.js';
-import type { WebhookEvent } from './types.js';
+import type { CallPush, CallWebhookEvent, WebhookEvent } from './types.js';
 
 /** Seconds a signature stays valid; older deliveries are refused as replays. */
 export const WEBHOOK_TOLERANCE = 300;
@@ -59,4 +59,14 @@ export function verifyWebhook(body: string | Uint8Array, signatureHeader: string
     } catch {
         throw new InvalidSignatureError('The webhook body is not JSON.', 'invalid_body');
     }
+}
+
+/** Narrows a verified webhook to a call event (call.ringing, call.accepted, …). */
+export function isCallEvent(event: WebhookEvent): event is WebhookEvent & CallWebhookEvent {
+    return typeof event.event === 'string' && event.event.startsWith('call.') && typeof event.call === 'object' && event.call !== null;
+}
+
+/** Ringing goes as an APNs VoIP push (for CallKit); stopping as a background push. */
+export function isVoipPush(push: CallPush): boolean {
+    return push.apns.headers['apns-push-type'] === 'voip';
 }

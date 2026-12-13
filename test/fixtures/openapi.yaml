@@ -4,7 +4,7 @@ info:
     version: 1.0.0
     summary: Real-time rooms and calls for any app.
     description: |
-        The API an app's **backend** uses to give its users access to real-time rooms on PiShift Live.
+        The API an app's **backend** uses to give its users access to real-time rooms and calls on PiShift Live.
 
         - **Authentication:** every `/api/v1` request carries the project's API key as
           `Authorization: Bearer plk_…`. Keys belong to one project and only ever reach that
@@ -30,6 +30,8 @@ tags:
       description: The calling project, its services, roles and limits.
     - name: Tokens
       description: Participant tokens for the app's users.
+    - name: Calls
+      description: Ringing, answering and ending calls between an app's users.
     - name: Rooms
       description: Live rooms and the people in them.
     - name: Sessions
@@ -177,7 +179,7 @@ paths:
                             schema:
                                 $ref: '#/components/schemas/Error'
                 '422':
-                    description: Invalid request (`validation_failed`), unknown role (`unknown_role`) or a service not available yet (`service_unavailable`).
+                    description: Invalid request (`validation_failed`), unknown role (`unknown_role`), a service not available yet (`service_unavailable`) or a room starting with `call_`, which belongs to the calls API (`reserved_room`).
                     content:
                         application/json:
                             schema:
@@ -194,6 +196,389 @@ paths:
                                 $ref: '#/components/schemas/Error'
                 '503':
                     $ref: '#/components/responses/MediaUnavailable'
+
+    /api/v1/calls:
+        get:
+            tags: [Calls]
+            operationId: listCalls
+            summary: List calls
+            description: The project's calls, newest first.
+            parameters:
+                - name: state
+                  in: query
+                  description: One state, or `live` (ringing or accepted) or `ended` (any final state).
+                  schema:
+                      type: string
+                      enum:
+                          [
+                              live,
+                              ended,
+                              ringing,
+                              accepted,
+                              declined,
+                              busy,
+                              missed,
+                              cancelled,
+                              failed,
+                          ]
+                - name: identity
+                  in: query
+                  description: Only calls this person was in (as caller or callee).
+                  schema:
+                      $ref: '#/components/schemas/Identity'
+                - name: from
+                  in: query
+                  description: First UTC day (inclusive).
+                  schema:
+                      type: string
+                      format: date
+                - name: to
+                  in: query
+                  description: Last UTC day (inclusive).
+                  schema:
+                      type: string
+                      format: date
+                - $ref: '#/components/parameters/Page'
+                - $ref: '#/components/parameters/PerPage'
+            responses:
+                '200':
+                    description: A page of calls.
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data, meta]
+                                properties:
+                                    data:
+                                        type: array
+                                        items:
+                                            $ref: '#/components/schemas/Call'
+                                    meta:
+                                        $ref: '#/components/schemas/PageMeta'
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+                '403':
+                    $ref: '#/components/responses/CallsDisabled'
+                '422':
+                    $ref: '#/components/responses/ValidationFailed'
+        post:
+            tags: [Calls]
+            operationId: startCall
+            summary: Start a call
+            description: |
+                Rings one or more people for the caller and returns the caller's way into the call's
+                room (`join`). The app connects to `join.url` with `join.token`, using any LiveKit
+                client SDK or the PiShift Flutter SDK, while the callees' phones ring.
+
+                - **Voice or video:** the same call either way. `video: true` lets everyone use the
+                  camera as well as the microphone.
+                - **Busy:** callees already ringing or talking in another call of this project are
+                  marked `busy` at once. When every callee is busy, the call ends as `busy` and
+                  `join` is `null`.
+                - **Retries:** send an `Idempotency-Key` header. Repeating the request with the same
+                  key returns the first request's call (`200`) instead of ringing again.
+                - **Group calls:** up to the project's "people per call" setting for the calls service.
+                - **Ring timeout:** how long callees ring before the call is missed (10–120 s, default 45).
+                  Callees still ringing then are `missed`; if nobody answered, the call becomes `missed`.
+                - **Hanging up:** a call that is over closes its room, which disconnects everyone. A 1:1
+                  call also ends when one side leaves the room or loses its connection for good, and a
+                  caller leaving while it still rings cancels it.
+                - **Call messages:** everyone in the call's room gets a LiveKit data message with topic
+                  `pishift.call` for each change, so the caller's app learns of an accept, decline, miss
+                  or busy at once, without waiting for its backend. The payload is JSON:
+                  `{"event": "accepted", "call": "<id>", "state": "accepted", "seq": 2, "identity": "user-42", "reason": null}`.
+                  `event` is one of `accepted`, `declined`, `busy`, `missed`, `cancelled`, `joined`,
+                  `left`, `ended` or `failed`; ignore messages whose `seq` is not newer than the last one seen.
+            parameters:
+                - name: Idempotency-Key
+                  in: header
+                  description: Any unique string per call attempt (1–128 visible ASCII characters), e.g. a UUID.
+                  schema:
+                      type: string
+                      maxLength: 128
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/StartCallRequest'
+                        example:
+                            caller:
+                                identity: user-17
+                                name: Amina
+                            callees:
+                                - identity: user-42
+                                  name: Yacine
+                            video: true
+                            metadata:
+                                topic: Homework help
+                            ring_timeout: 45
+            responses:
+                '201':
+                    description: The call, and the caller's way into its room (`null` if every callee was busy).
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/CallWithJoin'
+                            example:
+                                data:
+                                    id: 01kc4m8yq5r2t7v9w3x6z8a1b0
+                                    state: ringing
+                                    end_reason: null
+                                    video: true
+                                    room: call_01kc4m8yq5r2t7v9w3x6z8a1b0
+                                    caller: user-17
+                                    answered_by: null
+                                    metadata:
+                                        topic: Homework help
+                                    ring_timeout_seconds: 45
+                                    ring_expires_at: '2026-12-13T14:00:45+00:00'
+                                    seq: 1
+                                    participants:
+                                        - identity: user-17
+                                          name: Amina
+                                          is_caller: true
+                                          status: accepted
+                                          responded_at: null
+                                          joined_at: null
+                                          left_at: null
+                                        - identity: user-42
+                                          name: Yacine
+                                          is_caller: false
+                                          status: ringing
+                                          responded_at: null
+                                          joined_at: null
+                                          left_at: null
+                                    created_at: '2026-12-13T14:00:00+00:00'
+                                    accepted_at: null
+                                    ended_at: null
+                                join:
+                                    token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9…
+                                    url: wss://live.pishift.co
+                                    room: call_01kc4m8yq5r2t7v9w3x6z8a1b0
+                                    identity: user-17
+                                    expires_at: '2026-12-13T20:00:00+00:00'
+                '200':
+                    description: A retry with the same `Idempotency-Key`; the first request's call.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/CallWithJoin'
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+                '402':
+                    description: The project's plan has no minutes left (`quota_exceeded`) or no active subscription (`subscription_inactive`).
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                '403':
+                    $ref: '#/components/responses/CallsDisabled'
+                '409':
+                    description: The `Idempotency-Key` was used for another caller's call (`idempotency_conflict`).
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                '422':
+                    description: Invalid request (`validation_failed`) or more callees than the project allows (`invalid_callees`).
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                '429':
+                    description: The project has too many live rooms (`too_many_rooms`) or too many requests (`too_many_requests`). The call is marked `failed`.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                '503':
+                    description: The media server couldn't open the call's room (`media_unavailable`). The call is marked `failed`.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+
+    /api/v1/calls/{call}:
+        get:
+            tags: [Calls]
+            operationId: getCall
+            summary: Get a call with its events
+            parameters:
+                - $ref: '#/components/parameters/CallId'
+            responses:
+                '200':
+                    description: The call, with everything that happened in it in order.
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data:
+                                        allOf:
+                                            - $ref: '#/components/schemas/Call'
+                                            - type: object
+                                              required: [events]
+                                              properties:
+                                                  events:
+                                                      type: array
+                                                      items:
+                                                          $ref: '#/components/schemas/CallEvent'
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+                '403':
+                    $ref: '#/components/responses/CallsDisabled'
+                '404':
+                    $ref: '#/components/responses/NotFound'
+
+    /api/v1/calls/{call}/accept:
+        post:
+            tags: [Calls]
+            operationId: acceptCall
+            summary: Accept a call
+            description: |
+                A callee answers. The first accept answers the call; in a group call later accepts
+                join it. Returns the callee's way into the room (`join`). Accepting again, e.g. from
+                another of the person's devices, returns a new token and changes nothing.
+            parameters:
+                - $ref: '#/components/parameters/CallId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            required: [identity]
+                            properties:
+                                identity:
+                                    $ref: '#/components/schemas/Identity'
+                                ttl:
+                                    type: integer
+                                    minimum: 60
+                                    maximum: 21600
+                                    default: 21600
+                                    description: Token lifetime in seconds.
+                        example:
+                            identity: user-42
+            responses:
+                '200':
+                    description: The call and the callee's way into its room.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/CallWithJoin'
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+                '403':
+                    $ref: '#/components/responses/NotInCall'
+                '404':
+                    $ref: '#/components/responses/NotFound'
+                '409':
+                    $ref: '#/components/responses/InvalidTransition'
+                '422':
+                    $ref: '#/components/responses/ValidationFailed'
+                '503':
+                    $ref: '#/components/responses/MediaUnavailable'
+
+    /api/v1/calls/{call}/decline:
+        post:
+            tags: [Calls]
+            operationId: declineCall
+            summary: Decline a call
+            description: A callee says no. When nobody is left ringing and nobody answered, the call ends as `declined`.
+            parameters:
+                - $ref: '#/components/parameters/CallId'
+            requestBody:
+                $ref: '#/components/requestBodies/CallAction'
+            responses:
+                '200':
+                    $ref: '#/components/responses/CallResponse'
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+                '403':
+                    $ref: '#/components/responses/NotInCall'
+                '404':
+                    $ref: '#/components/responses/NotFound'
+                '409':
+                    $ref: '#/components/responses/InvalidTransition'
+                '422':
+                    $ref: '#/components/responses/ValidationFailed'
+
+    /api/v1/calls/{call}/busy:
+        post:
+            tags: [Calls]
+            operationId: busyCall
+            summary: Report a callee busy
+            description: |
+                A callee's app says they can't take the call, e.g. they are already on a phone call.
+                Callees already in another PiShift Live call are marked busy automatically when the
+                call starts. When every callee is busy, the call ends as `busy`.
+            parameters:
+                - $ref: '#/components/parameters/CallId'
+            requestBody:
+                $ref: '#/components/requestBodies/CallAction'
+            responses:
+                '200':
+                    $ref: '#/components/responses/CallResponse'
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+                '403':
+                    $ref: '#/components/responses/NotInCall'
+                '404':
+                    $ref: '#/components/responses/NotFound'
+                '409':
+                    $ref: '#/components/responses/InvalidTransition'
+                '422':
+                    $ref: '#/components/responses/ValidationFailed'
+
+    /api/v1/calls/{call}/cancel:
+        post:
+            tags: [Calls]
+            operationId: cancelCall
+            summary: Cancel a call
+            description: The caller gives up before anyone answers. Only the caller can cancel (`403 not_caller`); an answered call is ended instead.
+            parameters:
+                - $ref: '#/components/parameters/CallId'
+            requestBody:
+                $ref: '#/components/requestBodies/CallAction'
+            responses:
+                '200':
+                    $ref: '#/components/responses/CallResponse'
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+                '403':
+                    $ref: '#/components/responses/NotInCall'
+                '404':
+                    $ref: '#/components/responses/NotFound'
+                '409':
+                    $ref: '#/components/responses/InvalidTransition'
+                '422':
+                    $ref: '#/components/responses/ValidationFailed'
+
+    /api/v1/calls/{call}/end:
+        post:
+            tags: [Calls]
+            operationId: endCall
+            summary: End a call
+            description: Hangs up an answered call for everyone. The caller ending a call that is still ringing cancels it.
+            parameters:
+                - $ref: '#/components/parameters/CallId'
+            requestBody:
+                $ref: '#/components/requestBodies/CallAction'
+            responses:
+                '200':
+                    $ref: '#/components/responses/CallResponse'
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+                '403':
+                    $ref: '#/components/responses/NotInCall'
+                '404':
+                    $ref: '#/components/responses/NotFound'
+                '409':
+                    $ref: '#/components/responses/InvalidTransition'
+                '422':
+                    $ref: '#/components/responses/ValidationFailed'
 
     /api/v1/rooms:
         get:
@@ -891,6 +1276,629 @@ webhooks:
             responses:
                 '2XX':
                     description: Received.
+    call.ringing:
+        post:
+            summary: "A call is ringing: send `push` to the callees' phones"
+            operationId: webhookCallRinging
+            description: 'Sent right after the call starts. `push.to` lists the callees being rung (callees already in another call are left out). Send `push.fcm` to their Android devices and `push.apns` (a VoIP push, for CallKit) to their iPhones. Retried every few seconds until the ring deadline, then dropped.'
+            parameters:
+                - $ref: '#/components/parameters/SignatureHeader'
+                - $ref: '#/components/parameters/EventHeader'
+                - $ref: '#/components/parameters/DeliveryHeader'
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/CallWebhookEvent'
+                        example:
+                            id: 'call_01kc4m8yq5r2t7v9w3x6z8a1b0_1'
+                            event: 'call.ringing'
+                            created_at: '2026-12-13T14:00:00.120Z'
+                            project: 'acme'
+                            seq: 1
+                            identity: 'user-17'
+                            reason: null
+                            call:
+                                id: '01kc4m8yq5r2t7v9w3x6z8a1b0'
+                                state: 'ringing'
+                                end_reason: null
+                                video: true
+                                room: 'call_01kc4m8yq5r2t7v9w3x6z8a1b0'
+                                caller: 'user-17'
+                                answered_by: null
+                                metadata:
+                                    topic: 'Homework help'
+                                ring_timeout_seconds: 45
+                                ring_expires_at: '2026-12-13T14:00:45+00:00'
+                                seq: 1
+                                participants:
+                                    - identity: 'user-17'
+                                      name: 'Amina'
+                                      is_caller: true
+                                      status: 'accepted'
+                                      responded_at: null
+                                      joined_at: null
+                                      left_at: null
+                                    - identity: 'user-42'
+                                      name: 'Yacine'
+                                      is_caller: false
+                                      status: 'ringing'
+                                      responded_at: null
+                                      joined_at: null
+                                      left_at: null
+                                created_at: '2026-12-13T14:00:00+00:00'
+                                accepted_at: null
+                                ended_at: null
+                            push:
+                                to:
+                                    - 'user-42'
+                                data:
+                                    type: 'pishift.call'
+                                    event: 'ringing'
+                                    call_id: '01kc4m8yq5r2t7v9w3x6z8a1b0'
+                                    seq: '1'
+                                    caller: 'user-17'
+                                    caller_name: 'Amina'
+                                    video: '1'
+                                    answered_by: ''
+                                    ring_expires_at: '2026-12-13T14:00:45Z'
+                                fcm:
+                                    data:
+                                        type: 'pishift.call'
+                                        event: 'ringing'
+                                        call_id: '01kc4m8yq5r2t7v9w3x6z8a1b0'
+                                        seq: '1'
+                                        caller: 'user-17'
+                                        caller_name: 'Amina'
+                                        video: '1'
+                                        answered_by: ''
+                                        ring_expires_at: '2026-12-13T14:00:45Z'
+                                    android:
+                                        priority: 'high'
+                                        ttl: '45s'
+                                apns:
+                                    headers:
+                                        apns-push-type: 'voip'
+                                        apns-priority: '10'
+                                        apns-expiration: '1797170445'
+                                    payload:
+                                        pishift:
+                                            type: 'pishift.call'
+                                            event: 'ringing'
+                                            call_id: '01kc4m8yq5r2t7v9w3x6z8a1b0'
+                                            seq: '1'
+                                            caller: 'user-17'
+                                            caller_name: 'Amina'
+                                            video: '1'
+                                            answered_by: ''
+                                            ring_expires_at: '2026-12-13T14:00:45Z'
+            responses:
+                '2XX':
+                    description: Received. Anything else is retried every few seconds until the deadline.
+    call.accepted:
+        post:
+            summary: 'A callee answered'
+            operationId: webhookCallAccepted
+            description: "`identity` answered. `push` tells the callees' other devices to stop ringing (an APNs background push, not VoIP)."
+            parameters:
+                - $ref: '#/components/parameters/SignatureHeader'
+                - $ref: '#/components/parameters/EventHeader'
+                - $ref: '#/components/parameters/DeliveryHeader'
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/CallWebhookEvent'
+                        example:
+                            id: 'call_01kc4m8yq5r2t7v9w3x6z8a1b0_2'
+                            event: 'call.accepted'
+                            created_at: '2026-12-13T14:00:00.120Z'
+                            project: 'acme'
+                            seq: 2
+                            identity: 'user-42'
+                            reason: null
+                            call:
+                                id: '01kc4m8yq5r2t7v9w3x6z8a1b0'
+                                state: 'accepted'
+                                end_reason: null
+                                video: true
+                                room: 'call_01kc4m8yq5r2t7v9w3x6z8a1b0'
+                                caller: 'user-17'
+                                answered_by: 'user-42'
+                                metadata:
+                                    topic: 'Homework help'
+                                ring_timeout_seconds: 45
+                                ring_expires_at: '2026-12-13T14:00:45+00:00'
+                                seq: 2
+                                participants:
+                                    - identity: 'user-17'
+                                      name: 'Amina'
+                                      is_caller: true
+                                      status: 'accepted'
+                                      responded_at: null
+                                      joined_at: null
+                                      left_at: null
+                                    - identity: 'user-42'
+                                      name: 'Yacine'
+                                      is_caller: false
+                                      status: 'accepted'
+                                      responded_at: null
+                                      joined_at: null
+                                      left_at: null
+                                created_at: '2026-12-13T14:00:00+00:00'
+                                accepted_at: '2026-12-13T14:00:06+00:00'
+                                ended_at: null
+                            push:
+                                to:
+                                    - 'user-42'
+                                data:
+                                    type: 'pishift.call'
+                                    event: 'accepted'
+                                    call_id: '01kc4m8yq5r2t7v9w3x6z8a1b0'
+                                    seq: '2'
+                                    caller: 'user-17'
+                                    caller_name: 'Amina'
+                                    video: '1'
+                                    answered_by: 'user-42'
+                                    ring_expires_at: '2026-12-13T14:00:45Z'
+                                fcm:
+                                    data:
+                                        type: 'pishift.call'
+                                        event: 'accepted'
+                                        call_id: '01kc4m8yq5r2t7v9w3x6z8a1b0'
+                                        seq: '2'
+                                        caller: 'user-17'
+                                        caller_name: 'Amina'
+                                        video: '1'
+                                        answered_by: 'user-42'
+                                        ring_expires_at: '2026-12-13T14:00:45Z'
+                                    android:
+                                        priority: 'high'
+                                        ttl: '45s'
+                                apns:
+                                    headers:
+                                        apns-push-type: 'background'
+                                        apns-priority: '5'
+                                    payload:
+                                        aps:
+                                            content-available: 1
+                                        pishift:
+                                            type: 'pishift.call'
+                                            event: 'accepted'
+                                            call_id: '01kc4m8yq5r2t7v9w3x6z8a1b0'
+                                            seq: '2'
+                                            caller: 'user-17'
+                                            caller_name: 'Amina'
+                                            video: '1'
+                                            answered_by: 'user-42'
+                                            ring_expires_at: '2026-12-13T14:00:45Z'
+            responses:
+                '2XX':
+                    description: Received. Anything else is retried every few seconds until the deadline.
+    call.declined:
+        post:
+            summary: 'A callee declined'
+            operationId: webhookCallDeclined
+            description: '`identity` declined. In a 1:1 call the call is now `declined`; in a group call it goes on while others are ringing or talking.'
+            parameters:
+                - $ref: '#/components/parameters/SignatureHeader'
+                - $ref: '#/components/parameters/EventHeader'
+                - $ref: '#/components/parameters/DeliveryHeader'
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/CallWebhookEvent'
+                        example:
+                            id: 'call_01kc4m8yq5r2t7v9w3x6z8a1b0_2'
+                            event: 'call.declined'
+                            created_at: '2026-12-13T14:00:00.120Z'
+                            project: 'acme'
+                            seq: 2
+                            identity: 'user-42'
+                            reason: null
+                            call:
+                                id: '01kc4m8yq5r2t7v9w3x6z8a1b0'
+                                state: 'declined'
+                                end_reason: 'declined'
+                                video: true
+                                room: 'call_01kc4m8yq5r2t7v9w3x6z8a1b0'
+                                caller: 'user-17'
+                                answered_by: null
+                                metadata:
+                                    topic: 'Homework help'
+                                ring_timeout_seconds: 45
+                                ring_expires_at: '2026-12-13T14:00:45+00:00'
+                                seq: 2
+                                participants:
+                                    - identity: 'user-17'
+                                      name: 'Amina'
+                                      is_caller: true
+                                      status: 'accepted'
+                                      responded_at: null
+                                      joined_at: null
+                                      left_at: null
+                                    - identity: 'user-42'
+                                      name: 'Yacine'
+                                      is_caller: false
+                                      status: 'declined'
+                                      responded_at: null
+                                      joined_at: null
+                                      left_at: null
+                                created_at: '2026-12-13T14:00:00+00:00'
+                                accepted_at: null
+                                ended_at: '2026-12-13T14:00:04+00:00'
+            responses:
+                '2XX':
+                    description: Received. Anything else is retried every few seconds until the deadline.
+    call.busy:
+        post:
+            summary: 'A callee is busy'
+            operationId: webhookCallBusy
+            description: '`identity` was already in another call, or their app reported busy. When every callee is busy the call is `busy`.'
+            parameters:
+                - $ref: '#/components/parameters/SignatureHeader'
+                - $ref: '#/components/parameters/EventHeader'
+                - $ref: '#/components/parameters/DeliveryHeader'
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/CallWebhookEvent'
+                        example:
+                            id: 'call_01kc4m8yq5r2t7v9w3x6z8a1b0_2'
+                            event: 'call.busy'
+                            created_at: '2026-12-13T14:00:00.120Z'
+                            project: 'acme'
+                            seq: 2
+                            identity: 'user-42'
+                            reason: null
+                            call:
+                                id: '01kc4m8yq5r2t7v9w3x6z8a1b0'
+                                state: 'busy'
+                                end_reason: 'busy'
+                                video: true
+                                room: 'call_01kc4m8yq5r2t7v9w3x6z8a1b0'
+                                caller: 'user-17'
+                                answered_by: null
+                                metadata:
+                                    topic: 'Homework help'
+                                ring_timeout_seconds: 45
+                                ring_expires_at: '2026-12-13T14:00:45+00:00'
+                                seq: 2
+                                participants:
+                                    - identity: 'user-17'
+                                      name: 'Amina'
+                                      is_caller: true
+                                      status: 'accepted'
+                                      responded_at: null
+                                      joined_at: null
+                                      left_at: null
+                                    - identity: 'user-42'
+                                      name: 'Yacine'
+                                      is_caller: false
+                                      status: 'busy'
+                                      responded_at: null
+                                      joined_at: null
+                                      left_at: null
+                                created_at: '2026-12-13T14:00:00+00:00'
+                                accepted_at: null
+                                ended_at: '2026-12-13T14:00:00+00:00'
+            responses:
+                '2XX':
+                    description: Received. Anything else is retried every few seconds until the deadline.
+    call.missed:
+        post:
+            summary: 'Nobody answered in time'
+            operationId: webhookCallMissed
+            description: 'The ring timed out. `identity` is null for the whole call, or the callee who was still ringing in an answered group call. `push` tells their phones to stop ringing.'
+            parameters:
+                - $ref: '#/components/parameters/SignatureHeader'
+                - $ref: '#/components/parameters/EventHeader'
+                - $ref: '#/components/parameters/DeliveryHeader'
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/CallWebhookEvent'
+                        example:
+                            id: 'call_01kc4m8yq5r2t7v9w3x6z8a1b0_2'
+                            event: 'call.missed'
+                            created_at: '2026-12-13T14:00:00.120Z'
+                            project: 'acme'
+                            seq: 2
+                            identity: null
+                            reason: null
+                            call:
+                                id: '01kc4m8yq5r2t7v9w3x6z8a1b0'
+                                state: 'missed'
+                                end_reason: 'no_answer'
+                                video: true
+                                room: 'call_01kc4m8yq5r2t7v9w3x6z8a1b0'
+                                caller: 'user-17'
+                                answered_by: null
+                                metadata:
+                                    topic: 'Homework help'
+                                ring_timeout_seconds: 45
+                                ring_expires_at: '2026-12-13T14:00:45+00:00'
+                                seq: 2
+                                participants:
+                                    - identity: 'user-17'
+                                      name: 'Amina'
+                                      is_caller: true
+                                      status: 'accepted'
+                                      responded_at: null
+                                      joined_at: null
+                                      left_at: null
+                                    - identity: 'user-42'
+                                      name: 'Yacine'
+                                      is_caller: false
+                                      status: 'missed'
+                                      responded_at: null
+                                      joined_at: null
+                                      left_at: null
+                                created_at: '2026-12-13T14:00:00+00:00'
+                                accepted_at: null
+                                ended_at: '2026-12-13T14:00:45+00:00'
+                            push:
+                                to:
+                                    - 'user-42'
+                                data:
+                                    type: 'pishift.call'
+                                    event: 'missed'
+                                    call_id: '01kc4m8yq5r2t7v9w3x6z8a1b0'
+                                    seq: '2'
+                                    caller: 'user-17'
+                                    caller_name: 'Amina'
+                                    video: '1'
+                                    answered_by: ''
+                                    ring_expires_at: '2026-12-13T14:00:45Z'
+                                fcm:
+                                    data:
+                                        type: 'pishift.call'
+                                        event: 'missed'
+                                        call_id: '01kc4m8yq5r2t7v9w3x6z8a1b0'
+                                        seq: '2'
+                                        caller: 'user-17'
+                                        caller_name: 'Amina'
+                                        video: '1'
+                                        answered_by: ''
+                                        ring_expires_at: '2026-12-13T14:00:45Z'
+                                    android:
+                                        priority: 'high'
+                                        ttl: '45s'
+                                apns:
+                                    headers:
+                                        apns-push-type: 'background'
+                                        apns-priority: '5'
+                                    payload:
+                                        aps:
+                                            content-available: 1
+                                        pishift:
+                                            type: 'pishift.call'
+                                            event: 'missed'
+                                            call_id: '01kc4m8yq5r2t7v9w3x6z8a1b0'
+                                            seq: '2'
+                                            caller: 'user-17'
+                                            caller_name: 'Amina'
+                                            video: '1'
+                                            answered_by: ''
+                                            ring_expires_at: '2026-12-13T14:00:45Z'
+            responses:
+                '2XX':
+                    description: Received. Anything else is retried every few seconds until the deadline.
+    call.cancelled:
+        post:
+            summary: 'The caller gave up'
+            operationId: webhookCallCancelled
+            description: "The caller cancelled before anyone answered, or left the room while it rang. `push` tells the callees' phones to stop ringing."
+            parameters:
+                - $ref: '#/components/parameters/SignatureHeader'
+                - $ref: '#/components/parameters/EventHeader'
+                - $ref: '#/components/parameters/DeliveryHeader'
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/CallWebhookEvent'
+                        example:
+                            id: 'call_01kc4m8yq5r2t7v9w3x6z8a1b0_2'
+                            event: 'call.cancelled'
+                            created_at: '2026-12-13T14:00:00.120Z'
+                            project: 'acme'
+                            seq: 2
+                            identity: 'user-17'
+                            reason: null
+                            call:
+                                id: '01kc4m8yq5r2t7v9w3x6z8a1b0'
+                                state: 'cancelled'
+                                end_reason: 'cancelled'
+                                video: true
+                                room: 'call_01kc4m8yq5r2t7v9w3x6z8a1b0'
+                                caller: 'user-17'
+                                answered_by: null
+                                metadata:
+                                    topic: 'Homework help'
+                                ring_timeout_seconds: 45
+                                ring_expires_at: '2026-12-13T14:00:45+00:00'
+                                seq: 2
+                                participants:
+                                    - identity: 'user-17'
+                                      name: 'Amina'
+                                      is_caller: true
+                                      status: 'accepted'
+                                      responded_at: null
+                                      joined_at: null
+                                      left_at: null
+                                    - identity: 'user-42'
+                                      name: 'Yacine'
+                                      is_caller: false
+                                      status: 'cancelled'
+                                      responded_at: null
+                                      joined_at: null
+                                      left_at: null
+                                created_at: '2026-12-13T14:00:00+00:00'
+                                accepted_at: null
+                                ended_at: '2026-12-13T14:00:09+00:00'
+                            push:
+                                to:
+                                    - 'user-42'
+                                data:
+                                    type: 'pishift.call'
+                                    event: 'cancelled'
+                                    call_id: '01kc4m8yq5r2t7v9w3x6z8a1b0'
+                                    seq: '2'
+                                    caller: 'user-17'
+                                    caller_name: 'Amina'
+                                    video: '1'
+                                    answered_by: ''
+                                    ring_expires_at: '2026-12-13T14:00:45Z'
+                                fcm:
+                                    data:
+                                        type: 'pishift.call'
+                                        event: 'cancelled'
+                                        call_id: '01kc4m8yq5r2t7v9w3x6z8a1b0'
+                                        seq: '2'
+                                        caller: 'user-17'
+                                        caller_name: 'Amina'
+                                        video: '1'
+                                        answered_by: ''
+                                        ring_expires_at: '2026-12-13T14:00:45Z'
+                                    android:
+                                        priority: 'high'
+                                        ttl: '45s'
+                                apns:
+                                    headers:
+                                        apns-push-type: 'background'
+                                        apns-priority: '5'
+                                    payload:
+                                        aps:
+                                            content-available: 1
+                                        pishift:
+                                            type: 'pishift.call'
+                                            event: 'cancelled'
+                                            call_id: '01kc4m8yq5r2t7v9w3x6z8a1b0'
+                                            seq: '2'
+                                            caller: 'user-17'
+                                            caller_name: 'Amina'
+                                            video: '1'
+                                            answered_by: ''
+                                            ring_expires_at: '2026-12-13T14:00:45Z'
+            responses:
+                '2XX':
+                    description: Received. Anything else is retried every few seconds until the deadline.
+    call.ended:
+        post:
+            summary: 'The call ended'
+            operationId: webhookCallEnded
+            description: '`reason` says why: `ended_by_participant` (`identity` hung up), `everyone_left`, `room_closed` or `max_duration`.'
+            parameters:
+                - $ref: '#/components/parameters/SignatureHeader'
+                - $ref: '#/components/parameters/EventHeader'
+                - $ref: '#/components/parameters/DeliveryHeader'
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/CallWebhookEvent'
+                        example:
+                            id: 'call_01kc4m8yq5r2t7v9w3x6z8a1b0_3'
+                            event: 'call.ended'
+                            created_at: '2026-12-13T14:00:00.120Z'
+                            project: 'acme'
+                            seq: 3
+                            identity: 'user-42'
+                            reason: 'ended_by_participant'
+                            call:
+                                id: '01kc4m8yq5r2t7v9w3x6z8a1b0'
+                                state: 'ended'
+                                end_reason: 'ended_by_participant'
+                                video: true
+                                room: 'call_01kc4m8yq5r2t7v9w3x6z8a1b0'
+                                caller: 'user-17'
+                                answered_by: 'user-42'
+                                metadata:
+                                    topic: 'Homework help'
+                                ring_timeout_seconds: 45
+                                ring_expires_at: '2026-12-13T14:00:45+00:00'
+                                seq: 3
+                                participants:
+                                    - identity: 'user-17'
+                                      name: 'Amina'
+                                      is_caller: true
+                                      status: 'left'
+                                      responded_at: null
+                                      joined_at: null
+                                      left_at: null
+                                    - identity: 'user-42'
+                                      name: 'Yacine'
+                                      is_caller: false
+                                      status: 'left'
+                                      responded_at: null
+                                      joined_at: null
+                                      left_at: null
+                                created_at: '2026-12-13T14:00:00+00:00'
+                                accepted_at: '2026-12-13T14:00:06+00:00'
+                                ended_at: '2026-12-13T14:12:30+00:00'
+            responses:
+                '2XX':
+                    description: Received. Anything else is retried every few seconds until the deadline.
+    call.failed:
+        post:
+            summary: 'The media server could not carry the call'
+            operationId: webhookCallFailed
+            description: '`reason` says why, e.g. `media_unavailable` or `too_many_rooms`.'
+            parameters:
+                - $ref: '#/components/parameters/SignatureHeader'
+                - $ref: '#/components/parameters/EventHeader'
+                - $ref: '#/components/parameters/DeliveryHeader'
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/CallWebhookEvent'
+                        example:
+                            id: 'call_01kc4m8yq5r2t7v9w3x6z8a1b0_2'
+                            event: 'call.failed'
+                            created_at: '2026-12-13T14:00:00.120Z'
+                            project: 'acme'
+                            seq: 2
+                            identity: null
+                            reason: 'media_unavailable'
+                            call:
+                                id: '01kc4m8yq5r2t7v9w3x6z8a1b0'
+                                state: 'failed'
+                                end_reason: 'media_unavailable'
+                                video: true
+                                room: 'call_01kc4m8yq5r2t7v9w3x6z8a1b0'
+                                caller: 'user-17'
+                                answered_by: null
+                                metadata:
+                                    topic: 'Homework help'
+                                ring_timeout_seconds: 45
+                                ring_expires_at: '2026-12-13T14:00:45+00:00'
+                                seq: 2
+                                participants:
+                                    - identity: 'user-17'
+                                      name: 'Amina'
+                                      is_caller: true
+                                      status: 'accepted'
+                                      responded_at: null
+                                      joined_at: null
+                                      left_at: null
+                                    - identity: 'user-42'
+                                      name: 'Yacine'
+                                      is_caller: false
+                                      status: 'cancelled'
+                                      responded_at: null
+                                      joined_at: null
+                                      left_at: null
+                                created_at: '2026-12-13T14:00:00+00:00'
+                                accepted_at: null
+                                ended_at: '2026-12-13T14:00:01+00:00'
+            responses:
+                '2XX':
+                    description: Received. Anything else is retried every few seconds until the deadline.
     ping:
         post:
             summary: A test event sent from the console
@@ -927,6 +1935,13 @@ components:
             description: A participant token from `POST /api/v1/tokens`, used by the participant's app.
 
     parameters:
+        CallId:
+            name: call
+            in: path
+            required: true
+            schema:
+                type: string
+                pattern: '^[0-9A-Za-z]{26}$'
         Room:
             name: room
             in: path
@@ -980,7 +1995,61 @@ components:
             schema:
                 type: string
 
+    requestBodies:
+        CallAction:
+            required: true
+            content:
+                application/json:
+                    schema:
+                        type: object
+                        required: [identity]
+                        properties:
+                            identity:
+                                $ref: '#/components/schemas/Identity'
+                    example:
+                        identity: user-42
+
     responses:
+        CallResponse:
+            description: The call as it is now.
+            content:
+                application/json:
+                    schema:
+                        type: object
+                        required: [data]
+                        properties:
+                            data:
+                                $ref: '#/components/schemas/Call'
+        CallsDisabled:
+            description: Calls are switched off for the project (`service_disabled`).
+            content:
+                application/json:
+                    schema:
+                        $ref: '#/components/schemas/Error'
+                    example:
+                        error:
+                            code: service_disabled
+                            message: Calls is switched off for this project.
+        NotInCall:
+            description: The person isn't in this call (`not_in_call`), only the caller may do this (`not_caller`), or calls are switched off (`service_disabled`).
+            content:
+                application/json:
+                    schema:
+                        $ref: '#/components/schemas/Error'
+                    example:
+                        error:
+                            code: not_in_call
+                            message: '"user-99" is not in this call.'
+        InvalidTransition:
+            description: The call can't do that now (`invalid_transition`), e.g. accepting a cancelled call. Repeating something that already happened is not an error.
+            content:
+                application/json:
+                    schema:
+                        $ref: '#/components/schemas/Error'
+                    example:
+                        error:
+                            code: invalid_transition
+                            message: "You can't accept this call: it is already cancelled."
         Unauthenticated:
             description: Missing, revoked or unknown API key, or an inactive project (`unauthenticated`).
             content:
@@ -1696,3 +2765,272 @@ components:
                             type: string
                         muted:
                             type: boolean
+
+        StartCallRequest:
+            type: object
+            required: [caller, callees]
+            properties:
+                caller:
+                    $ref: '#/components/schemas/CallPerson'
+                callees:
+                    type: array
+                    minItems: 1
+                    maxItems: 7
+                    description: The people to ring; each once, never the caller. How many are allowed comes from the project's calls settings.
+                    items:
+                        $ref: '#/components/schemas/CallPerson'
+                video:
+                    type: boolean
+                    default: false
+                    description: Allow the camera as well as the microphone.
+                metadata:
+                    type: object
+                    description: The app's own data about the call (at most 4 KB of JSON), returned with the call.
+                ring_timeout:
+                    type: integer
+                    minimum: 10
+                    maximum: 120
+                    default: 45
+                    description: Seconds the callees ring before the call is missed.
+                ttl:
+                    type: integer
+                    minimum: 60
+                    maximum: 21600
+                    default: 21600
+                    description: Caller token lifetime in seconds.
+
+        CallPerson:
+            type: object
+            required: [identity]
+            additionalProperties: false
+            properties:
+                identity:
+                    $ref: '#/components/schemas/Identity'
+                name:
+                    type: [string, 'null']
+                    maxLength: 255
+
+        Call:
+            type: object
+            required:
+                [id, state, video, room, caller, participants, seq, created_at]
+            properties:
+                id:
+                    type: string
+                    pattern: '^[0-9a-z]{26}$'
+                state:
+                    type: string
+                    enum:
+                        [
+                            ringing,
+                            accepted,
+                            declined,
+                            busy,
+                            missed,
+                            cancelled,
+                            ended,
+                            failed,
+                        ]
+                    description: |
+                        `ringing` → `accepted` → `ended`; or, unanswered, `declined`, `busy`, `missed`
+                        or `cancelled`. `failed` when the media server couldn't carry the call.
+                end_reason:
+                    type: [string, 'null']
+                    description: Why the call is over, e.g. `cancelled`, `declined`, `busy`, `no_answer`, `ended_by_participant`, `everyone_left`, `room_closed`, `max_duration`, `media_unavailable`.
+                video:
+                    type: boolean
+                room:
+                    type: string
+                    description: The call's room, `call_{id}`.
+                caller:
+                    $ref: '#/components/schemas/Identity'
+                answered_by:
+                    type: [string, 'null']
+                    description: The callee whose accept answered the call.
+                metadata:
+                    type: object
+                ring_timeout_seconds:
+                    type: integer
+                ring_expires_at:
+                    type: string
+                    format: date-time
+                seq:
+                    type: integer
+                    description: The number of the call's latest event; it only goes up, so use it to ignore stale updates.
+                participants:
+                    type: array
+                    description: The caller first, then the callees.
+                    items:
+                        $ref: '#/components/schemas/CallParticipant'
+                created_at:
+                    type: string
+                    format: date-time
+                accepted_at:
+                    type: [string, 'null']
+                    format: date-time
+                ended_at:
+                    type: [string, 'null']
+                    format: date-time
+
+        CallParticipant:
+            type: object
+            required: [identity, is_caller, status]
+            properties:
+                identity:
+                    $ref: '#/components/schemas/Identity'
+                name:
+                    type: [string, 'null']
+                is_caller:
+                    type: boolean
+                status:
+                    type: string
+                    enum:
+                        [
+                            ringing,
+                            accepted,
+                            declined,
+                            busy,
+                            missed,
+                            cancelled,
+                            left,
+                        ]
+                responded_at:
+                    type: [string, 'null']
+                    format: date-time
+                joined_at:
+                    type: [string, 'null']
+                    format: date-time
+                    description: When their media first connected.
+                left_at:
+                    type: [string, 'null']
+                    format: date-time
+
+        CallEvent:
+            type: object
+            required: [seq, type, state, at]
+            properties:
+                seq:
+                    type: integer
+                    description: 1, 2, 3… per call.
+                type:
+                    type: string
+                    examples:
+                        [
+                            ringing,
+                            accepted,
+                            declined,
+                            busy,
+                            missed,
+                            cancelled,
+                            joined,
+                            left,
+                            ended,
+                            failed,
+                        ]
+                identity:
+                    type: [string, 'null']
+                    description: Who did it; `null` for things the system did (a timeout, the call ending).
+                state:
+                    type: string
+                    description: The call's state right after the event.
+                data:
+                    type: object
+                at:
+                    type: string
+                    format: date-time
+
+        CallJoin:
+            type: object
+            required: [token, url, room, identity, expires_at]
+            description: Connect to `url` with `token` to be in the call.
+            properties:
+                token:
+                    type: string
+                url:
+                    type: string
+                    examples: [wss://live.pishift.co]
+                room:
+                    type: string
+                identity:
+                    $ref: '#/components/schemas/Identity'
+                expires_at:
+                    type: string
+                    format: date-time
+
+        CallWithJoin:
+            type: object
+            required: [data, join]
+            properties:
+                data:
+                    $ref: '#/components/schemas/Call'
+                join:
+                    oneOf:
+                        - $ref: '#/components/schemas/CallJoin'
+                        - type: 'null'
+
+        CallWebhookEvent:
+            type: object
+            required: [id, event, created_at, project, seq, call]
+            description: |
+                A call webhook. Sent right after the change (not through a queue), with a 3 s timeout;
+                failures are retried every few seconds, `call.ringing` until the ring deadline and the
+                others for 2 minutes. Use `id` to drop duplicates and `seq` to ignore stale events.
+            properties:
+                id:
+                    type: string
+                    description: '`call_{call id}_{seq}`, the same for every retry.'
+                event:
+                    type: string
+                    enum:
+                        [
+                            call.ringing,
+                            call.accepted,
+                            call.declined,
+                            call.busy,
+                            call.missed,
+                            call.cancelled,
+                            call.ended,
+                            call.failed,
+                        ]
+                created_at:
+                    type: string
+                    format: date-time
+                project:
+                    type: string
+                seq:
+                    type: integer
+                identity:
+                    type: [string, 'null']
+                    description: Who did it; null for the system (a timeout, the call ending on its own).
+                reason:
+                    type: [string, 'null']
+                call:
+                    $ref: '#/components/schemas/Call'
+                push:
+                    $ref: '#/components/schemas/CallPush'
+
+        CallPush:
+            type: object
+            required: [to, data, fcm, apns]
+            description: |
+                A ready push for the phones, on `call.ringing` (ring) and on `call.accepted`,
+                `call.cancelled` and `call.missed` (stop ringing). Send it with your own FCM and APNs
+                credentials to every device of each identity in `to`; PiShift Live never holds them.
+            properties:
+                to:
+                    type: array
+                    items:
+                        $ref: '#/components/schemas/Identity'
+                data:
+                    type: object
+                    description: The call details as strings (FCM data values must be strings).
+                    additionalProperties:
+                        type: string
+                fcm:
+                    type: object
+                    description: The FCM HTTP v1 `message` fields to merge in (add `token`).
+                apns:
+                    type: object
+                    description: |
+                        APNs request `headers` and `payload`. Ringing is a VoIP push (send to your
+                        `.voip` topic); stopping is a background push.

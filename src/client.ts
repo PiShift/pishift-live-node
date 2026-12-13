@@ -1,8 +1,14 @@
 import { Http, type FetchLike } from './http.js';
 import type {
+    Call,
+    CallPage,
+    CallWithJoin,
+    CallJoin,
     CreateTokenParams,
+    ListCallsParams,
     ListSessionsParams,
     Participant,
+    StartCallParams,
     Project,
     Room,
     RoomSession,
@@ -105,6 +111,68 @@ export class UsageApi {
     }
 }
 
+type CallResponse = { data: Call; join: CallJoin | null };
+
+const withJoin = (res: CallResponse): CallWithJoin => ({ call: res.data, join: res.join ?? null });
+
+/**
+ * Voice and video calls: ring people, and act for them.
+ *
+ *   const { call, join } = await live.calls.start({ caller: { identity: 'user-17' }, callees: [{ identity: 'user-42' }], video: true });
+ *
+ * Callees learn of the call from the call.ringing webhook (send its push to their
+ * phones); when one answers, `accept()` gives their app its join token.
+ */
+export class Calls {
+    constructor(private readonly http: Http) {}
+
+    /** Starts ringing the callees; the caller's app joins with `join`. */
+    async start(params: StartCallParams): Promise<CallWithJoin> {
+        const { idempotencyKey, ...body } = params;
+        const headers: Record<string, string> = idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {};
+        return withJoin(await this.http.request<CallResponse>('POST', '/api/v1/calls', {}, body, headers));
+    }
+
+    /** A callee answers; their app joins with `join`. */
+    async accept(callId: string, identity: string): Promise<CallWithJoin> {
+        return withJoin(await this.act(callId, 'accept', identity));
+    }
+
+    /** A callee says no. A 1:1 call ends as declined. */
+    async decline(callId: string, identity: string): Promise<Call> {
+        return (await this.act(callId, 'decline', identity)).data;
+    }
+
+    /** A callee's app says they are already busy (e.g. in a phone call). */
+    async busy(callId: string, identity: string): Promise<Call> {
+        return (await this.act(callId, 'busy', identity)).data;
+    }
+
+    /** The caller gives up before anyone answers. */
+    async cancel(callId: string, identity: string): Promise<Call> {
+        return (await this.act(callId, 'cancel', identity)).data;
+    }
+
+    /** Someone hangs up: ends the call for everyone (or cancels it while ringing). */
+    async end(callId: string, identity: string): Promise<Call> {
+        return (await this.act(callId, 'end', identity)).data;
+    }
+
+    /** One call, with its events. */
+    async get(callId: string): Promise<Call> {
+        return (await this.http.request<Data<Call>>('GET', `/api/v1/calls/${seg(callId)}`)).data;
+    }
+
+    /** Calls, newest first. */
+    async list(params: ListCallsParams = {}): Promise<CallPage> {
+        return this.http.request<CallPage>('GET', '/api/v1/calls', { ...params });
+    }
+
+    private act(callId: string, action: string, identity: string): Promise<CallResponse> {
+        return this.http.request<CallResponse>('POST', `/api/v1/calls/${seg(callId)}/${action}`, {}, { identity });
+    }
+}
+
 /**
  * PiShift Live from a Node backend:
  *
@@ -116,6 +184,7 @@ export class PiShiftLive {
     readonly rooms: Rooms;
     readonly sessions: Sessions;
     readonly usage: UsageApi;
+    readonly calls: Calls;
     private readonly http: Http;
 
     constructor(options: ClientOptions) {
@@ -133,6 +202,7 @@ export class PiShiftLive {
         this.rooms = new Rooms(this.http);
         this.sessions = new Sessions(this.http);
         this.usage = new UsageApi(this.http);
+        this.calls = new Calls(this.http);
     }
 
     /** The project this key belongs to, with its services, roles and limits. */

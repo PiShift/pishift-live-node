@@ -1,6 +1,6 @@
 {
   "name": "@pishift/live",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Server library for PiShift Live: participant tokens, rooms, sessions, usage and webhook verification.",
   "license": "UNLICENSED",
   "repository": {
@@ -26,7 +26,11 @@
       }
     }
   },
-  "files": ["dist", "README.md", "CHANGELOG.md"],
+  "files": [
+    "dist",
+    "README.md",
+    "CHANGELOG.md"
+  ],
   "sideEffects": false,
   "scripts": {
     "build": "rm -rf dist && tsc -p tsconfig.build.json && tsc -p tsconfig.cjs.json && node scripts/rename-cjs.mjs",

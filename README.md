@@ -56,6 +56,33 @@ await live.subscription(); // plan and this month's minutes, or null
 
 Responses keep the API's snake_case field names, as in the [API reference](https://api.live.pishift.co/api/v1/openapi.yaml).
 
+### Calls
+
+Voice and video calls between your users. Start one from your backend; the caller's app joins with `join` while the callees' phones ring:
+
+```ts
+const { call, join } = await live.calls.start({
+    caller: { identity: 'user-17', name: 'Amina' },
+    callees: [{ identity: 'user-42' }],
+    video: true,
+    idempotencyKey: requestId, // a retry returns the same call instead of ringing twice
+});
+// send join.token and join.url to the caller's app
+
+// When a callee taps Answer (or Decline) in your app:
+const answered = await live.calls.accept(call.id, 'user-42'); // answered.join for their app
+await live.calls.decline(call.id, 'user-42');
+
+await live.calls.busy(call.id, 'user-42');   // their app knows they are busy
+await live.calls.cancel(call.id, 'user-17'); // the caller gives up while it rings
+await live.calls.end(call.id, 'user-17');    // hang up for everyone (safe to retry)
+
+await live.calls.get(call.id);               // state, people, and every event
+await live.calls.list({ state: 'live', identity: 'user-42' });
+```
+
+A call rings for 45 seconds by default (`ring_timeout`, 10 to 120), then ends as `missed`.
+
 ### Errors
 
 Every API error is a `PiShiftLiveError` with `code` (the API's code), `status` and, for validation, `fields`:
@@ -66,7 +93,7 @@ Every API error is a `PiShiftLiveError` with `code` (the API's code), `status` a
 | `QuotaError` | 402 | `quota_exceeded`, `subscription_inactive` |
 | `ForbiddenError` | 403 | `service_disabled` |
 | `NotFoundError` | 404 | `not_found` |
-| `ConflictError` | 409 | `service_mismatch` |
+| `ConflictError` | 409 | `service_mismatch`, `invalid_transition`, `idempotency_conflict` |
 | `ValidationError` | 422 | `validation_failed`, `unknown_role`, `service_unavailable` |
 | `RateLimitError` | 429 | `room_full`, `too_many_rooms`, `too_many_requests` |
 | `ServerError` | 5xx | `media_unavailable` |
@@ -107,6 +134,29 @@ app.post('/webhooks/pishift-live', express.raw({ type: 'application/json' }), (r
 ```
 
 Signatures older than 5 minutes are refused (replays). Deliveries are retried until your endpoint answers 2xx, so use `event.id` to ignore duplicates.
+
+### Call webhooks
+
+`call.ringing`, `call.accepted`, `call.declined`, `call.busy`, `call.missed`, `call.cancelled`, `call.ended` and `call.failed` arrive right after the change. `isCallEvent()` narrows the event so `event.call`, `event.seq` and `event.push` are typed. Events that should ring or stop a phone carry `push`: send it to every device of each identity in `push.to` with your own FCM and APNs credentials.
+
+```ts
+import { isCallEvent, isVoipPush } from '@pishift/live';
+
+if (isCallEvent(event)) {
+    if (event.seq <= (lastSeenSeq.get(event.call.id) ?? 0)) return; // stale or duplicate
+    lastSeenSeq.set(event.call.id, event.seq);
+
+    const push = event.push;
+    if (push) {
+        for (const identity of push.to) {
+            for (const device of await devicesOf(identity)) {
+                if (device.platform === 'ios') await apns.send(device.token, push.apns.headers, push.apns.payload, { voip: isVoipPush(push) });
+                else await fcm.send({ message: { token: device.token, ...push.fcm } });
+            }
+        }
+    }
+}
+```
 
 ## Development
 
