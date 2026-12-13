@@ -1,6 +1,6 @@
 import { ConnectionError, errorForStatus } from './errors.js';
 
-export const VERSION = '1.1.0';
+export const VERSION = '1.2.0';
 
 export type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
 
