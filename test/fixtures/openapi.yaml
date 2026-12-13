@@ -1,0 +1,1698 @@
+openapi: 3.1.0
+info:
+    title: PiShift Live API
+    version: 1.0.0
+    summary: Real-time rooms and calls for any app.
+    description: |
+        The API an app's **backend** uses to give its users access to real-time rooms on PiShift Live.
+
+        - **Authentication:** every `/api/v1` request carries the project's API key as
+          `Authorization: Bearer plk_…`. Keys belong to one project and only ever reach that
+          project's rooms. Never put an API key in a mobile or web app: the backend asks for a
+          short-lived participant token and hands only that to the app.
+        - **Room names** are the app's own (`class-17`); PiShift Live keeps each project's rooms apart.
+        - **Errors** always have the same shape: `{"error": {"code", "message", "fields"?}}`.
+          `fields` lists validation errors per field.
+        - **Times** are ISO 8601 in UTC. **Dates** are `YYYY-MM-DD`, UTC days.
+        - **Pagination:** list endpoints that page take `page` and `per_page` and return `meta`.
+        - **Webhooks:** PiShift Live posts room events to the project's webhook URL, signed with
+          the project's webhook secret (see `webhooks`).
+    contact:
+        name: PiShift
+        url: https://pishift.co
+servers:
+    - url: https://api.live.pishift.co
+      description: Production
+security:
+    - apiKey: []
+tags:
+    - name: Project
+      description: The calling project, its services, roles and limits.
+    - name: Tokens
+      description: Participant tokens for the app's users.
+    - name: Rooms
+      description: Live rooms and the people in them.
+    - name: Sessions
+      description: History of rooms and participants.
+    - name: Usage
+      description: Minutes used, per day, service and room.
+    - name: Billing
+      description: The project's plan and this month's usage.
+    - name: Quality
+      description: Connection quality reported by participants' apps.
+    - name: Reference
+      description: This file.
+
+paths:
+    /api/v1/openapi.yaml:
+        get:
+            tags: [Reference]
+            operationId: getOpenApi
+            summary: This OpenAPI file
+            security: []
+            responses:
+                '200':
+                    description: The OpenAPI document.
+                    content:
+                        application/yaml:
+                            schema:
+                                type: string
+
+    /api/v1/project:
+        get:
+            tags: [Project]
+            operationId: getProject
+            summary: The calling project
+            description: Lets an app check its key and see its services, roles and limits.
+            responses:
+                '200':
+                    description: The project.
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data:
+                                        $ref: '#/components/schemas/Project'
+                            example:
+                                data:
+                                    name: Acme Classes
+                                    slug: acme
+                                    livekit_url: wss://live.pishift.co
+                                    limits:
+                                        max_participants_per_room: 100
+                                        max_concurrent_rooms: 20
+                                        max_room_minutes: 240
+                                    services:
+                                        - name: rooms
+                                          settings: {}
+                                        - name: calls
+                                          settings:
+                                              max_participants: 2
+                                    roles:
+                                        - name: host
+                                          grants:
+                                              canPublish: true
+                                              canSubscribe: true
+                                        - name: viewer
+                                          grants:
+                                              canPublish: false
+                                              canSubscribe: true
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+
+    /api/v1/tokens:
+        post:
+            tags: [Tokens]
+            operationId: createToken
+            summary: Create a participant token
+            description: |
+                A short-lived token for one person in one room. The app connects to `url` with it
+                using any LiveKit client SDK (or the PiShift Flutter SDK). What the person may do comes
+                only from the project's `role`. The room is created on first use with the project's limits.
+
+                A room belongs to the service it was opened for: asking for a token in a live room
+                under another service returns `409 service_mismatch`.
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/TokenRequest'
+                        example:
+                            room: class-17
+                            identity: student-42
+                            name: Aicha
+                            role: viewer
+                            metadata:
+                                grade: 3AS
+                            ttl: 3600
+            responses:
+                '201':
+                    description: The token.
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data:
+                                        $ref: '#/components/schemas/Token'
+                            example:
+                                data:
+                                    token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9…
+                                    url: wss://live.pishift.co
+                                    room: class-17
+                                    identity: student-42
+                                    role: viewer
+                                    service: rooms
+                                    expires_at: '2026-12-13T14:00:00+00:00'
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+                '402':
+                    description: The project's plan has no minutes left (`quota_exceeded`) or no active subscription (`subscription_inactive`).
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                            example:
+                                error:
+                                    code: quota_exceeded
+                                    message: This project has used all its minutes for the month.
+                '403':
+                    description: The service is switched off for the project (`service_disabled`).
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                            example:
+                                error:
+                                    code: service_disabled
+                                    message: Calls is switched off for this project.
+                '409':
+                    description: The room is live under another service (`service_mismatch`).
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                '422':
+                    description: Invalid request (`validation_failed`), unknown role (`unknown_role`) or a service not available yet (`service_unavailable`).
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                            example:
+                                error:
+                                    code: unknown_role
+                                    message: This project has no role "teacher".
+                '429':
+                    description: The room is full (`room_full`), the project has too many live rooms (`too_many_rooms`) or too many requests (`too_many_requests`).
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                '503':
+                    $ref: '#/components/responses/MediaUnavailable'
+
+    /api/v1/rooms:
+        get:
+            tags: [Rooms]
+            operationId: listRooms
+            summary: List live rooms
+            responses:
+                '200':
+                    description: The project's live rooms.
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data:
+                                        type: array
+                                        items:
+                                            $ref: '#/components/schemas/Room'
+                            example:
+                                data:
+                                    - name: class-17
+                                      sid: RM_xyz
+                                      participants: 23
+                                      publishers: 1
+                                      max_participants: 100
+                                      metadata: ''
+                                      recording: false
+                                      created_at: '2026-12-13T13:00:00+00:00'
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+                '503':
+                    $ref: '#/components/responses/MediaUnavailable'
+
+    /api/v1/rooms/{room}:
+        parameters:
+            - $ref: '#/components/parameters/Room'
+        delete:
+            tags: [Rooms]
+            operationId: deleteRoom
+            summary: Close a room
+            description: Closes the room and disconnects everyone in it.
+            responses:
+                '204':
+                    description: Closed.
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+                '404':
+                    $ref: '#/components/responses/NotFound'
+                '503':
+                    $ref: '#/components/responses/MediaUnavailable'
+        patch:
+            tags: [Rooms]
+            operationId: updateRoomMetadata
+            summary: Set a room's metadata
+            description: Every participant receives the new metadata live.
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            required: [metadata]
+                            properties:
+                                metadata:
+                                    type: [string, 'null']
+                                    maxLength: 65536
+                        example:
+                            metadata: '{"topic":"Fractions"}'
+            responses:
+                '200':
+                    description: The room.
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data:
+                                        $ref: '#/components/schemas/Room'
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+                '404':
+                    $ref: '#/components/responses/NotFound'
+                '422':
+                    $ref: '#/components/responses/ValidationFailed'
+                '503':
+                    $ref: '#/components/responses/MediaUnavailable'
+
+    /api/v1/rooms/{room}/data:
+        parameters:
+            - $ref: '#/components/parameters/Room'
+        post:
+            tags: [Rooms]
+            operationId: sendRoomData
+            summary: Send a message to a room
+            description: Sends a data message to everyone in the room, or only to some identities.
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            required: [payload]
+                            properties:
+                                payload:
+                                    type: string
+                                    maxLength: 15000
+                                topic:
+                                    type: [string, 'null']
+                                    maxLength: 64
+                                identities:
+                                    type: [array, 'null']
+                                    maxItems: 500
+                                    items:
+                                        $ref: '#/components/schemas/Identity'
+                        example:
+                            payload: '{"type":"quiz","id":7}'
+                            topic: quiz
+            responses:
+                '204':
+                    description: Sent.
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+                '404':
+                    $ref: '#/components/responses/NotFound'
+                '422':
+                    $ref: '#/components/responses/ValidationFailed'
+                '503':
+                    $ref: '#/components/responses/MediaUnavailable'
+
+    /api/v1/rooms/{room}/participants:
+        parameters:
+            - $ref: '#/components/parameters/Room'
+        get:
+            tags: [Rooms]
+            operationId: listParticipants
+            summary: List the people in a room
+            responses:
+                '200':
+                    description: Participants connected now.
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data:
+                                        type: array
+                                        items:
+                                            $ref: '#/components/schemas/Participant'
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+                '404':
+                    $ref: '#/components/responses/NotFound'
+                '503':
+                    $ref: '#/components/responses/MediaUnavailable'
+
+    /api/v1/rooms/{room}/participants/{identity}:
+        parameters:
+            - $ref: '#/components/parameters/Room'
+            - $ref: '#/components/parameters/Identity'
+        delete:
+            tags: [Rooms]
+            operationId: removeParticipant
+            summary: Remove someone from a room
+            description: Disconnects them. Their token still works, so also stop issuing them tokens.
+            responses:
+                '204':
+                    description: Removed.
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+                '404':
+                    $ref: '#/components/responses/NotFound'
+                '503':
+                    $ref: '#/components/responses/MediaUnavailable'
+
+    /api/v1/rooms/{room}/participants/{identity}/role:
+        parameters:
+            - $ref: '#/components/parameters/Room'
+            - $ref: '#/components/parameters/Identity'
+        put:
+            tags: [Rooms]
+            operationId: updateParticipantRole
+            summary: Change someone's role
+            description: Switches a connected participant to another of the project's roles (e.g. viewer to speaker); the new permissions apply live.
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            required: [role]
+                            properties:
+                                role:
+                                    type: string
+                        example:
+                            role: speaker
+            responses:
+                '200':
+                    description: The participant.
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data:
+                                        $ref: '#/components/schemas/Participant'
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+                '404':
+                    $ref: '#/components/responses/NotFound'
+                '422':
+                    $ref: '#/components/responses/ValidationFailed'
+                '503':
+                    $ref: '#/components/responses/MediaUnavailable'
+
+    /api/v1/rooms/{room}/participants/{identity}/mute:
+        parameters:
+            - $ref: '#/components/parameters/Room'
+            - $ref: '#/components/parameters/Identity'
+        post:
+            tags: [Rooms]
+            operationId: muteTrack
+            summary: Mute or unmute someone's track
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            required: [track_sid, muted]
+                            properties:
+                                track_sid:
+                                    type: string
+                                    maxLength: 64
+                                muted:
+                                    type: boolean
+                        example:
+                            track_sid: TR_abc
+                            muted: true
+            responses:
+                '200':
+                    description: The track's new state.
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data:
+                                        type: object
+                                        required: [track_sid, muted]
+                                        properties:
+                                            track_sid:
+                                                type: string
+                                            muted:
+                                                type: boolean
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+                '404':
+                    $ref: '#/components/responses/NotFound'
+                '422':
+                    $ref: '#/components/responses/ValidationFailed'
+                '503':
+                    $ref: '#/components/responses/MediaUnavailable'
+
+    /api/v1/sessions:
+        get:
+            tags: [Sessions]
+            operationId: listSessions
+            summary: List room sessions
+            description: One session is one room from start to finish, newest first.
+            parameters:
+                - name: room
+                  in: query
+                  schema:
+                      $ref: '#/components/schemas/RoomName'
+                - name: status
+                  in: query
+                  schema:
+                      type: string
+                      enum: [live, ended]
+                - name: from
+                  in: query
+                  description: First UTC day (inclusive).
+                  schema:
+                      type: string
+                      format: date
+                - name: to
+                  in: query
+                  description: Last UTC day (inclusive).
+                  schema:
+                      type: string
+                      format: date
+                - $ref: '#/components/parameters/Page'
+                - $ref: '#/components/parameters/PerPage'
+            responses:
+                '200':
+                    description: A page of sessions.
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data, meta]
+                                properties:
+                                    data:
+                                        type: array
+                                        items:
+                                            $ref: '#/components/schemas/RoomSession'
+                                    meta:
+                                        $ref: '#/components/schemas/PageMeta'
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+                '422':
+                    $ref: '#/components/responses/ValidationFailed'
+
+    /api/v1/sessions/{session}:
+        get:
+            tags: [Sessions]
+            operationId: getSession
+            summary: Get a room session with its participants
+            parameters:
+                - name: session
+                  in: path
+                  required: true
+                  schema:
+                      type: integer
+            responses:
+                '200':
+                    description: The session.
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data:
+                                        allOf:
+                                            - $ref: '#/components/schemas/RoomSession'
+                                            - type: object
+                                              required: [participant_sessions]
+                                              properties:
+                                                  quality:
+                                                      $ref: '#/components/schemas/RoomQuality'
+                                                  participant_sessions:
+                                                      type: array
+                                                      items:
+                                                          $ref: '#/components/schemas/ParticipantSession'
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+                '404':
+                    $ref: '#/components/responses/NotFound'
+
+    /api/v1/usage:
+        get:
+            tags: [Usage]
+            operationId: getUsage
+            summary: Usage per day, service and room
+            description: At most 92 days per call. Today's figures lag up to five minutes.
+            parameters:
+                - name: from
+                  in: query
+                  description: First UTC day (default 29 days before `to`).
+                  schema:
+                      type: string
+                      format: date
+                - name: to
+                  in: query
+                  description: Last UTC day (default today).
+                  schema:
+                      type: string
+                      format: date
+            responses:
+                '200':
+                    description: The usage report.
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data:
+                                        $ref: '#/components/schemas/UsageReport'
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+                '422':
+                    description: Invalid dates (`validation_failed`) or too long a range (`range_too_long`).
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+
+    /api/v1/subscription:
+        get:
+            tags: [Billing]
+            operationId: getSubscription
+            summary: The project's plan and this month's usage
+            responses:
+                '200':
+                    description: The current subscription, or `null` when the project has none.
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data:
+                                        oneOf:
+                                            - $ref: '#/components/schemas/Subscription'
+                                            - type: 'null'
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+
+    /api/v1/quality:
+        post:
+            tags: [Quality]
+            operationId: reportQuality
+            summary: Report connection quality (from the participant's app)
+            description: |
+                Called by the participant's **app**, not the backend, with its own participant token
+                as `Authorization: Bearer <participant token>`. The PiShift Flutter SDK sends these
+                automatically every few seconds. At most 20 reports a minute per participant.
+            security:
+                - participantToken: []
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/QualityReport'
+                        example:
+                            samples:
+                                - at: '2026-12-13T13:05:00Z'
+                                  connection_type: udp
+                                  rtt_ms: 84
+                                  jitter_ms: 6
+                                  packet_loss: 0.4
+                                  bitrate_up_kbps: 900
+                                  bitrate_down_kbps: 1500
+                            reconnects: 0
+            responses:
+                '202':
+                    description: Accepted. `attached` is false when the participant's session wasn't found yet.
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data:
+                                        type: object
+                                        required: [accepted, attached]
+                                        properties:
+                                            accepted:
+                                                type: integer
+                                            attached:
+                                                type: boolean
+                '401':
+                    description: Missing or invalid participant token (`invalid_token`).
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                '403':
+                    description: The project is inactive (`project_inactive`).
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                '422':
+                    $ref: '#/components/responses/ValidationFailed'
+                '429':
+                    description: Too many reports (`rate_limited`).
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+
+webhooks:
+    room_started:
+        post:
+            summary: A room started
+            operationId: webhookRoomStarted
+            parameters:
+                - $ref: '#/components/parameters/SignatureHeader'
+                - $ref: '#/components/parameters/EventHeader'
+                - $ref: '#/components/parameters/DeliveryHeader'
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/WebhookEvent'
+                        example:
+                            id: EV_8Qk2
+                            event: room_started
+                            created_at: '2026-12-13T13:00:00Z'
+                            project: acme
+                            room:
+                                name: class-17
+                                sid: RM_xyz
+            responses:
+                '2XX':
+                    description: Received. Anything else is retried with backoff.
+    room_finished:
+        post:
+            summary: A room finished (everyone left, or it was closed)
+            operationId: webhookRoomFinished
+            parameters:
+                - $ref: '#/components/parameters/SignatureHeader'
+                - $ref: '#/components/parameters/EventHeader'
+                - $ref: '#/components/parameters/DeliveryHeader'
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/WebhookEvent'
+                        example:
+                            id: EV_9Lm3
+                            event: room_finished
+                            created_at: '2026-12-13T14:10:00Z'
+                            project: acme
+                            room:
+                                name: class-17
+                                sid: RM_xyz
+                            room_end_reason: departure_timeout
+            responses:
+                '2XX':
+                    description: Received.
+    participant_joined:
+        post:
+            summary: Someone joined a room
+            operationId: webhookParticipantJoined
+            parameters:
+                - $ref: '#/components/parameters/SignatureHeader'
+                - $ref: '#/components/parameters/EventHeader'
+                - $ref: '#/components/parameters/DeliveryHeader'
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/WebhookEvent'
+                        example:
+                            id: EV_1Ab4
+                            event: participant_joined
+                            created_at: '2026-12-13T13:01:00Z'
+                            project: acme
+                            room:
+                                name: class-17
+                                sid: RM_xyz
+                            participant:
+                                identity: student-42
+                                name: Aicha
+                                sid: PA_abc
+                                role: viewer
+                                attributes:
+                                    role: viewer
+                                    service: rooms
+            responses:
+                '2XX':
+                    description: Received.
+    participant_left:
+        post:
+            summary: Someone left a room
+            operationId: webhookParticipantLeft
+            parameters:
+                - $ref: '#/components/parameters/SignatureHeader'
+                - $ref: '#/components/parameters/EventHeader'
+                - $ref: '#/components/parameters/DeliveryHeader'
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/WebhookEvent'
+                        example:
+                            id: EV_2Cd5
+                            event: participant_left
+                            created_at: '2026-12-13T13:45:00Z'
+                            project: acme
+                            room:
+                                name: class-17
+                                sid: RM_xyz
+                            participant:
+                                identity: student-42
+                                sid: PA_abc
+                                role: viewer
+                                attributes:
+                                    role: viewer
+                                    service: rooms
+                                disconnect_reason: client_initiated
+            responses:
+                '2XX':
+                    description: Received.
+    participant_connection_aborted:
+        post:
+            summary: Someone's connection dropped and didn't come back
+            operationId: webhookParticipantConnectionAborted
+            parameters:
+                - $ref: '#/components/parameters/SignatureHeader'
+                - $ref: '#/components/parameters/EventHeader'
+                - $ref: '#/components/parameters/DeliveryHeader'
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/WebhookEvent'
+                        example:
+                            id: EV_4Gh7
+                            event: participant_connection_aborted
+                            created_at: '2026-12-13T13:20:00Z'
+                            project: acme
+                            room:
+                                name: class-17
+                                sid: RM_xyz
+                            participant:
+                                identity: student-42
+                                sid: PA_abc
+                                role: viewer
+                                attributes:
+                                    role: viewer
+                                    service: rooms
+            responses:
+                '2XX':
+                    description: Received.
+    track_published:
+        post:
+            summary: Someone started sending audio, video or a screen share
+            operationId: webhookTrackPublished
+            parameters:
+                - $ref: '#/components/parameters/SignatureHeader'
+                - $ref: '#/components/parameters/EventHeader'
+                - $ref: '#/components/parameters/DeliveryHeader'
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/WebhookEvent'
+                        example:
+                            id: EV_3Ef6
+                            event: track_published
+                            created_at: '2026-12-13T13:02:00Z'
+                            project: acme
+                            room:
+                                name: class-17
+                                sid: RM_xyz
+                            participant:
+                                identity: teacher-1
+                                sid: PA_def
+                                role: host
+                                attributes:
+                                    role: host
+                                    service: rooms
+                            track:
+                                sid: TR_ghi
+                                type: video
+                                source: camera
+                                muted: false
+            responses:
+                '2XX':
+                    description: Received.
+    track_unpublished:
+        post:
+            summary: Someone stopped sending a track
+            operationId: webhookTrackUnpublished
+            parameters:
+                - $ref: '#/components/parameters/SignatureHeader'
+                - $ref: '#/components/parameters/EventHeader'
+                - $ref: '#/components/parameters/DeliveryHeader'
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/WebhookEvent'
+                        example:
+                            id: EV_5Ij8
+                            event: track_unpublished
+                            created_at: '2026-12-13T13:40:00Z'
+                            project: acme
+                            room:
+                                name: class-17
+                                sid: RM_xyz
+                            participant:
+                                identity: teacher-1
+                                sid: PA_def
+                                role: host
+                                attributes:
+                                    role: host
+                                    service: rooms
+                            track:
+                                sid: TR_ghi
+                                type: video
+                                source: screen_share
+                                muted: false
+            responses:
+                '2XX':
+                    description: Received.
+    ping:
+        post:
+            summary: A test event sent from the console
+            operationId: webhookPing
+            parameters:
+                - $ref: '#/components/parameters/SignatureHeader'
+                - $ref: '#/components/parameters/EventHeader'
+                - $ref: '#/components/parameters/DeliveryHeader'
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/WebhookEvent'
+                        example:
+                            id: ping_k3j2h1g0f9e8d7c6
+                            event: ping
+                            created_at: '2026-12-13T12:00:00Z'
+                            project: acme
+            responses:
+                '2XX':
+                    description: Received.
+
+components:
+    securitySchemes:
+        apiKey:
+            type: http
+            scheme: bearer
+            bearerFormat: plk_…
+            description: The project's API key. Server-side only.
+        participantToken:
+            type: http
+            scheme: bearer
+            bearerFormat: JWT
+            description: A participant token from `POST /api/v1/tokens`, used by the participant's app.
+
+    parameters:
+        Room:
+            name: room
+            in: path
+            required: true
+            schema:
+                $ref: '#/components/schemas/RoomName'
+        Identity:
+            name: identity
+            in: path
+            required: true
+            schema:
+                $ref: '#/components/schemas/Identity'
+        Page:
+            name: page
+            in: query
+            schema:
+                type: integer
+                minimum: 1
+                default: 1
+        PerPage:
+            name: per_page
+            in: query
+            schema:
+                type: integer
+                minimum: 1
+                maximum: 100
+                default: 50
+        SignatureHeader:
+            name: X-PiShift-Signature
+            in: header
+            required: true
+            description: |
+                `t=<unix seconds>,v1=<hex HMAC-SHA256>`. Compute HMAC-SHA256 of `"{t}.{raw body}"` with
+                the project's webhook secret (`whsec_…`), compare with `v1` in constant time, and reject
+                timestamps older than 5 minutes to stop replays.
+            schema:
+                type: string
+            example: t=1796115550,v1=5257a869e7ecebeda32affa62cdca3fa51cad7e77a0e56ff536d0ce8e108d8bd
+        EventHeader:
+            name: X-PiShift-Event
+            in: header
+            required: true
+            description: The event name, same as `event` in the body.
+            schema:
+                type: string
+        DeliveryHeader:
+            name: X-PiShift-Delivery
+            in: header
+            required: true
+            description: The delivery id; the same for every retry of one event, so use it (or the body's `id`) to drop duplicates.
+            schema:
+                type: string
+
+    responses:
+        Unauthenticated:
+            description: Missing, revoked or unknown API key, or an inactive project (`unauthenticated`).
+            content:
+                application/json:
+                    schema:
+                        $ref: '#/components/schemas/Error'
+                    example:
+                        error:
+                            code: unauthenticated
+                            message: A valid API key is required.
+        NotFound:
+            description: Not found, or not this project's (`not_found`).
+            content:
+                application/json:
+                    schema:
+                        $ref: '#/components/schemas/Error'
+                    example:
+                        error:
+                            code: not_found
+                            message: Not found.
+        ValidationFailed:
+            description: Invalid request (`validation_failed`); `fields` lists the problems.
+            content:
+                application/json:
+                    schema:
+                        $ref: '#/components/schemas/Error'
+                    example:
+                        error:
+                            code: validation_failed
+                            message: The room field is required.
+                            fields:
+                                room:
+                                    - The room field is required.
+        MediaUnavailable:
+            description: The media server couldn't handle the request (`media_unavailable`); retry later.
+            content:
+                application/json:
+                    schema:
+                        $ref: '#/components/schemas/Error'
+
+    schemas:
+        Error:
+            type: object
+            required: [error]
+            properties:
+                error:
+                    type: object
+                    required: [code, message]
+                    properties:
+                        code:
+                            type: string
+                            description: Stable, machine-readable code.
+                            examples:
+                                [
+                                    validation_failed,
+                                    unauthenticated,
+                                    not_found,
+                                    room_full,
+                                    quota_exceeded,
+                                    service_disabled,
+                                ]
+                        message:
+                            type: string
+                            description: Human-readable explanation.
+                        fields:
+                            type: object
+                            description: Validation errors per field.
+                            additionalProperties:
+                                type: array
+                                items:
+                                    type: string
+
+        RoomName:
+            type: string
+            pattern: '^[A-Za-z0-9_-]{1,64}$'
+            description: The app's room name.
+            examples: [class-17]
+
+        Identity:
+            type: string
+            pattern: '^[A-Za-z0-9_.:@-]{1,128}$'
+            description: The app's id for a person, unique within a room.
+            examples: [student-42]
+
+        Service:
+            type: string
+            enum:
+                [
+                    rooms,
+                    calls,
+                    live_streaming,
+                    audio_rooms,
+                    meetings,
+                    recording,
+                    agents,
+                ]
+            description: Rooms and calls are available today; the others are coming later.
+
+        Grants:
+            type: object
+            description: LiveKit video grants from a project role.
+            properties:
+                canPublish:
+                    type: boolean
+                canSubscribe:
+                    type: boolean
+                canPublishData:
+                    type: boolean
+                canPublishSources:
+                    type: array
+                    items:
+                        type: string
+                        enum:
+                            [
+                                camera,
+                                microphone,
+                                screen_share,
+                                screen_share_audio,
+                            ]
+                canUpdateOwnMetadata:
+                    type: boolean
+                hidden:
+                    type: boolean
+            additionalProperties: true
+
+        Project:
+            type: object
+            required: [name, slug, livekit_url, limits, services, roles]
+            properties:
+                name:
+                    type: string
+                slug:
+                    type: string
+                livekit_url:
+                    type: string
+                    format: uri
+                limits:
+                    type: object
+                    required:
+                        [
+                            max_participants_per_room,
+                            max_concurrent_rooms,
+                            max_room_minutes,
+                        ]
+                    properties:
+                        max_participants_per_room:
+                            type: integer
+                        max_concurrent_rooms:
+                            type: integer
+                        max_room_minutes:
+                            type: integer
+                services:
+                    type: array
+                    description: Services the project can use now.
+                    items:
+                        type: object
+                        required: [name, settings]
+                        properties:
+                            name:
+                                $ref: '#/components/schemas/Service'
+                            settings:
+                                type: object
+                                additionalProperties: true
+                roles:
+                    type: array
+                    items:
+                        type: object
+                        required: [name, grants]
+                        properties:
+                            name:
+                                type: string
+                            grants:
+                                $ref: '#/components/schemas/Grants'
+
+        TokenRequest:
+            type: object
+            required: [room, identity, role]
+            properties:
+                room:
+                    $ref: '#/components/schemas/RoomName'
+                identity:
+                    $ref: '#/components/schemas/Identity'
+                name:
+                    type: [string, 'null']
+                    maxLength: 255
+                    description: Display name (defaults to the identity).
+                role:
+                    type: string
+                    description: One of the project's roles.
+                metadata:
+                    type: [object, 'null']
+                    description: Any JSON object; other participants can read it.
+                    additionalProperties: true
+                ttl:
+                    type: [integer, 'null']
+                    minimum: 60
+                    maximum: 21600
+                    default: 21600
+                    description: Seconds the token is valid for joining.
+                service:
+                    oneOf:
+                        - $ref: '#/components/schemas/Service'
+                        - type: 'null'
+                    default: rooms
+
+        Token:
+            type: object
+            required: [token, url, room, identity, role, service, expires_at]
+            properties:
+                token:
+                    type: string
+                    description: The participant token (JWT).
+                url:
+                    type: string
+                    format: uri
+                    description: The media server to connect to.
+                room:
+                    $ref: '#/components/schemas/RoomName'
+                identity:
+                    $ref: '#/components/schemas/Identity'
+                role:
+                    type: string
+                service:
+                    $ref: '#/components/schemas/Service'
+                expires_at:
+                    type: string
+                    format: date-time
+
+        Room:
+            type: object
+            required:
+                [
+                    name,
+                    sid,
+                    participants,
+                    publishers,
+                    max_participants,
+                    metadata,
+                    recording,
+                    created_at,
+                ]
+            properties:
+                name:
+                    $ref: '#/components/schemas/RoomName'
+                sid:
+                    type: [string, 'null']
+                participants:
+                    type: integer
+                publishers:
+                    type: integer
+                max_participants:
+                    type: integer
+                metadata:
+                    type: string
+                recording:
+                    type: boolean
+                created_at:
+                    type: [string, 'null']
+                    format: date-time
+
+        Track:
+            type: object
+            required: [sid, type, source, muted]
+            properties:
+                sid:
+                    type: [string, 'null']
+                type:
+                    type: [string, 'null']
+                    examples: [audio, video]
+                source:
+                    type: [string, 'null']
+                    examples: [camera, microphone, screen_share]
+                muted:
+                    type: boolean
+
+        Participant:
+            type: object
+            required:
+                [
+                    identity,
+                    name,
+                    role,
+                    state,
+                    metadata,
+                    joined_at,
+                    can_publish,
+                    can_publish_sources,
+                    tracks,
+                ]
+            properties:
+                identity:
+                    type: [string, 'null']
+                name:
+                    type: [string, 'null']
+                role:
+                    type: [string, 'null']
+                state:
+                    type: [string, 'null']
+                    examples: [ACTIVE]
+                metadata:
+                    type: string
+                joined_at:
+                    type: [string, 'null']
+                    format: date-time
+                can_publish:
+                    type: boolean
+                can_publish_sources:
+                    type: array
+                    items:
+                        type: string
+                tracks:
+                    type: array
+                    items:
+                        $ref: '#/components/schemas/Track'
+
+        ParticipantQuality:
+            type: [object, 'null']
+            description: Null until the participant's app reports quality.
+            properties:
+                grade:
+                    type: [string, 'null']
+                    enum: [good, fair, poor, null]
+                samples:
+                    type: integer
+                rtt_ms:
+                    $ref: '#/components/schemas/AvgMax'
+                jitter_ms:
+                    $ref: '#/components/schemas/AvgMax'
+                packet_loss:
+                    $ref: '#/components/schemas/AvgMax'
+                bitrate_kbps:
+                    type: object
+                    properties:
+                        up:
+                            type: [integer, 'null']
+                        down:
+                            type: [integer, 'null']
+                relay_share:
+                    type: [number, 'null']
+                    description: Share of samples sent through TURN (0–1).
+                reconnects:
+                    type: integer
+
+        AvgMax:
+            type: object
+            properties:
+                avg:
+                    type: [number, 'null']
+                max:
+                    type: [number, 'null']
+
+        RoomQuality:
+            type: [object, 'null']
+            description: Null until any participant reports quality.
+            properties:
+                good:
+                    type: integer
+                fair:
+                    type: integer
+                poor:
+                    type: integer
+                not_reported:
+                    type: integer
+                relay_share:
+                    type: number
+
+        RoomSession:
+            type: object
+            required:
+                [
+                    id,
+                    room,
+                    service,
+                    status,
+                    started_at,
+                    ended_at,
+                    duration_seconds,
+                    had_video,
+                    peak_participants,
+                    participants,
+                ]
+            properties:
+                id:
+                    type: integer
+                room:
+                    $ref: '#/components/schemas/RoomName'
+                service:
+                    $ref: '#/components/schemas/Service'
+                status:
+                    type: string
+                    enum: [live, ended]
+                started_at:
+                    type: string
+                    format: date-time
+                ended_at:
+                    type: [string, 'null']
+                    format: date-time
+                duration_seconds:
+                    type: integer
+                had_video:
+                    type: boolean
+                peak_participants:
+                    type: integer
+                participants:
+                    type: integer
+            additionalProperties: true
+
+        ParticipantSession:
+            type: object
+            required:
+                [
+                    identity,
+                    role,
+                    joined_at,
+                    left_at,
+                    duration_seconds,
+                    disconnect_reason,
+                    published_audio,
+                    published_video,
+                ]
+            properties:
+                identity:
+                    type: string
+                role:
+                    type: [string, 'null']
+                joined_at:
+                    type: string
+                    format: date-time
+                left_at:
+                    type: [string, 'null']
+                    format: date-time
+                duration_seconds:
+                    type: integer
+                disconnect_reason:
+                    type: [string, 'null']
+                    description: Why they left, e.g. client_initiated, connection_aborted, room_finished, not_seen.
+                published_audio:
+                    type: boolean
+                published_video:
+                    type: boolean
+                quality:
+                    $ref: '#/components/schemas/ParticipantQuality'
+            additionalProperties: true
+
+        PageMeta:
+            type: object
+            required: [current_page, per_page, total, last_page]
+            properties:
+                current_page:
+                    type: integer
+                per_page:
+                    type: integer
+                total:
+                    type: integer
+                last_page:
+                    type: integer
+
+        UsageSums:
+            type: object
+            required:
+                [
+                    participant_minutes,
+                    video_participant_minutes,
+                    peak_participants,
+                ]
+            properties:
+                participant_minutes:
+                    type: number
+                video_participant_minutes:
+                    type: number
+                    description: Minutes spent in rooms where video was published.
+                peak_participants:
+                    type: integer
+                    description: The biggest single room.
+
+        UsageReport:
+            type: object
+            required: [from, to, totals, days, services, rooms]
+            properties:
+                from:
+                    type: string
+                    format: date
+                to:
+                    type: string
+                    format: date
+                totals:
+                    allOf:
+                        - $ref: '#/components/schemas/UsageSums'
+                        - type: object
+                          required: [rooms]
+                          properties:
+                              rooms:
+                                  type: integer
+                days:
+                    type: array
+                    items:
+                        allOf:
+                            - $ref: '#/components/schemas/UsageSums'
+                            - type: object
+                              required: [date, rooms]
+                              properties:
+                                  date:
+                                      type: string
+                                      format: date
+                                  rooms:
+                                      type: integer
+                services:
+                    type: array
+                    items:
+                        allOf:
+                            - $ref: '#/components/schemas/UsageSums'
+                            - type: object
+                              required: [service, label, rooms]
+                              properties:
+                                  service:
+                                      $ref: '#/components/schemas/Service'
+                                  label:
+                                      type: string
+                                  rooms:
+                                      type: integer
+                rooms:
+                    type: array
+                    description: The busiest rooms (up to 20).
+                    items:
+                        allOf:
+                            - $ref: '#/components/schemas/UsageSums'
+                            - type: object
+                              required: [room, service, days]
+                              properties:
+                                  room:
+                                      $ref: '#/components/schemas/RoomName'
+                                  service:
+                                      $ref: '#/components/schemas/Service'
+                                  days:
+                                      type: integer
+
+        Subscription:
+            type: object
+            required: [status, started_at, trial_ends_at, plan, period]
+            properties:
+                status:
+                    type: string
+                    examples: [active, trialing, past_due]
+                started_at:
+                    type: string
+                    format: date-time
+                trial_ends_at:
+                    type: [string, 'null']
+                    format: date-time
+                plan:
+                    type: object
+                    required:
+                        [
+                            code,
+                            name,
+                            currency,
+                            monthly_price_cents,
+                            included_minutes,
+                            overage_per_1000_cents,
+                            hard_cap,
+                        ]
+                    properties:
+                        code:
+                            type: string
+                        name:
+                            type: string
+                        currency:
+                            type: string
+                            const: USD
+                        monthly_price_cents:
+                            type: integer
+                        included_minutes:
+                            type: integer
+                        overage_per_1000_cents:
+                            type: integer
+                        hard_cap:
+                            type: boolean
+                period:
+                    type: object
+                    required:
+                        [
+                            from,
+                            to,
+                            participant_minutes,
+                            remaining_included_minutes,
+                            overage_minutes,
+                            estimated_total_cents,
+                        ]
+                    properties:
+                        from:
+                            type: string
+                            format: date
+                        to:
+                            type: string
+                            format: date
+                        participant_minutes:
+                            type: number
+                        remaining_included_minutes:
+                            type: number
+                        overage_minutes:
+                            type: number
+                        estimated_total_cents:
+                            type: integer
+
+        QualityReport:
+            type: object
+            required: [samples]
+            properties:
+                samples:
+                    type: array
+                    minItems: 1
+                    maxItems: 30
+                    items:
+                        type: object
+                        required: [at, connection_type]
+                        additionalProperties: false
+                        properties:
+                            at:
+                                type: string
+                                format: date-time
+                                description: Within the last 10 minutes.
+                            connection_type:
+                                type: string
+                                enum: [udp, tcp, relay, unknown]
+                            rtt_ms:
+                                type: [integer, 'null']
+                                minimum: 0
+                                maximum: 60000
+                            jitter_ms:
+                                type: [integer, 'null']
+                                minimum: 0
+                                maximum: 60000
+                            packet_loss:
+                                type: [number, 'null']
+                                minimum: 0
+                                maximum: 100
+                                description: Percent.
+                            bitrate_up_kbps:
+                                type: [integer, 'null']
+                                minimum: 0
+                            bitrate_down_kbps:
+                                type: [integer, 'null']
+                                minimum: 0
+                reconnects:
+                    type: [integer, 'null']
+                    minimum: 0
+                    maximum: 100
+                    description: Reconnects since the last report.
+
+        WebhookEvent:
+            type: object
+            required: [id, event, created_at, project]
+            properties:
+                id:
+                    type: string
+                    description: Unique per event; use it to drop duplicates.
+                event:
+                    type: string
+                    enum:
+                        [
+                            room_started,
+                            room_finished,
+                            participant_joined,
+                            participant_left,
+                            participant_connection_aborted,
+                            track_published,
+                            track_unpublished,
+                            ping,
+                        ]
+                created_at:
+                    type: string
+                    format: date-time
+                project:
+                    type: string
+                    description: The project's slug.
+                room:
+                    type: object
+                    required: [name, sid]
+                    properties:
+                        name:
+                            $ref: '#/components/schemas/RoomName'
+                        sid:
+                            type: [string, 'null']
+                room_end_reason:
+                    type: string
+                participant:
+                    type: object
+                    required: [identity, sid]
+                    properties:
+                        identity:
+                            type: string
+                        name:
+                            type: string
+                        sid:
+                            type: string
+                        role:
+                            type: string
+                        attributes:
+                            type: object
+                            additionalProperties:
+                                type: string
+                        disconnect_reason:
+                            type: string
+                track:
+                    type: object
+                    required: [sid, type, source, muted]
+                    properties:
+                        sid:
+                            type: [string, 'null']
+                        type:
+                            type: string
+                        source:
+                            type: string
+                        muted:
+                            type: boolean
