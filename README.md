@@ -1,6 +1,6 @@
 # @pishift/live
 
-Server library for PiShift Live in Node: give your app's users participant tokens, manage live rooms, read session history and usage, and verify webhooks. TypeScript, no dependencies, ESM and CommonJS, Node 18+.
+Server library for PiShift Live in Node: give your app's users participant tokens, manage live rooms, calls, stages, lives, audio rooms and meetings, read session history and usage, and verify webhooks. TypeScript, no dependencies, ESM and CommonJS, Node 18+.
 
 ## Install
 
@@ -83,6 +83,91 @@ await live.calls.list({ state: 'live', identity: 'user-42' });
 
 A call rings for 45 seconds by default (`ring_timeout`, 10 to 120), then ends as `missed`.
 
+### Stage
+
+Any room can have a stage: people on it may publish (microphone, camera, screen), everyone else is the audience. Lives and audio rooms use it on their `room`.
+
+```ts
+await live.stage.update('class-17', { seats: 4, sources: ['microphone'] }); // null seats: an open stage
+const stage = await live.stage.get('class-17'); // stage.on_stage, stage.invited, stage.hands (in order)
+
+await live.stage.invite('class-17', 'student-42', { seat: 2 }); // they accept or refuse from their app
+await live.stage.bring('class-17', 'student-42');               // up now, lowest free seat
+await live.stage.sendBack('class-17', 'student-42');            // back to the audience
+await live.stage.lowerHand('class-17', 'student-7');
+await live.stage.lockSeat('class-17', 4);
+await live.stage.unlockSeat('class-17', 4);
+```
+
+Participants raise and lower their own hands, accept or refuse invitations, and step down from their **app**, with their own participant token (`/api/v1/stage/...`). Those calls need no API key and are not in this server library: the app makes them directly (the PiShift client SDKs do). Your backend hears about them through the `stage.*` webhooks.
+
+### Lives
+
+One host broadcasting to an audience:
+
+```ts
+const { live: stream, join } = await live.lives.start({
+    host: { identity: 'teacher-3', name: 'Amina' },
+    title: 'Maths revision',
+    idempotencyKey: requestId, // a retry returns the same live
+});
+// send join.token and join.url to the host's app
+
+const viewer = await live.lives.join(stream.id, { identity: 'student-42', name: 'Yacine' }); // viewer.join for their app
+await live.stage.bring(stream.room, 'student-42'); // a co-host
+
+await live.lives.get(stream.id);   // viewers, peak_viewers, total_viewers
+await live.lives.list({ state: 'open', host: 'teacher-3' });
+await live.lives.end(stream.id);
+```
+
+### Audio rooms
+
+Audio only: a host, speakers on numbered seats and listeners.
+
+```ts
+const { audioRoom, join } = await live.audioRooms.open({ host: { identity: 'teacher-3' }, title: 'Friday circle', seats: 6, idempotencyKey: requestId });
+
+const listener = await live.audioRooms.join(audioRoom.id, { identity: 'student-42' });
+await live.stage.bring(audioRoom.room, 'student-42');            // a speaker (microphone only)
+await live.audioRooms.muteSpeaker(audioRoom.id, 'student-42');   // or `false` to unmute
+
+await live.audioRooms.get(audioRoom.id);
+await live.audioRooms.list({ state: 'active' });
+await live.audioRooms.close(audioRoom.id);
+```
+
+### Meetings
+
+Scheduled meetings and classes with an optional passcode, a lobby and host controls:
+
+```ts
+const meeting = await live.meetings.schedule({
+    host: { identity: 'teacher-1', name: 'Ustadh Ali' },
+    title: 'Tajweed, lesson 4',
+    starts_at: '2026-12-20T10:00:00Z',
+    duration_minutes: 45,
+    passcode: '4821',
+    lobby: true,
+    idempotencyKey: requestId,
+});
+
+// From 15 minutes before the start; with the lobby on, join.role is 'waiting' until admitted.
+const { join } = await live.meetings.join(meeting.id, { identity: 'student-42', name: 'Aicha', passcode: '4821' });
+
+await live.meetings.participants(meeting.id, { status: 'waiting' }); // the lobby
+await live.meetings.admit(meeting.id, 'student-42');
+await live.meetings.deny(meeting.id, 'student-9');
+await live.meetings.mute(meeting.id, 'student-42');  // tracks muted
+await live.meetings.muteAll(meeting.id);             // people muted, the host excepted
+await live.meetings.remove(meeting.id, 'student-9');
+
+await live.meetings.update(meeting.id, { screen_share: 'host' });
+await live.meetings.cancel(meeting.id); // before it starts
+await live.meetings.end(meeting.id);    // once it is live
+await live.meetings.list({ state: 'open', from: '2026-12-01' });
+```
+
 ### Errors
 
 Every API error is a `PiShiftLiveError` with `code` (the API's code), `status` and, for validation, `fields`:
@@ -91,9 +176,9 @@ Every API error is a `PiShiftLiveError` with `code` (the API's code), `status` a
 |---|---|---|
 | `AuthenticationError` | 401 | `unauthenticated` |
 | `QuotaError` | 402 | `quota_exceeded`, `subscription_inactive` |
-| `ForbiddenError` | 403 | `service_disabled` |
-| `NotFoundError` | 404 | `not_found` |
-| `ConflictError` | 409 | `service_mismatch`, `invalid_transition`, `idempotency_conflict` |
+| `ForbiddenError` | 403 | `service_disabled`, `wrong_passcode`, `not_allowed` |
+| `NotFoundError` | 404 | `not_found`, `not_in_room` |
+| `ConflictError` | 409 | `service_mismatch`, `invalid_transition`, `idempotency_conflict`, `seat_taken`, `stage_full`, `host_already_live`, `meeting_not_open` |
 | `ValidationError` | 422 | `validation_failed`, `unknown_role`, `service_unavailable` |
 | `RateLimitError` | 429 | `room_full`, `too_many_rooms`, `too_many_requests` |
 | `ServerError` | 5xx | `media_unavailable` |
@@ -158,6 +243,36 @@ if (isCallEvent(event)) {
 }
 ```
 
+### Stage, live, audio room and meeting webhooks
+
+| Events | Guard | Typed fields |
+|---|---|---|
+| `stage.hand_raised`, `stage.hand_lowered`, `stage.invited`, `stage.invite_refused`, `stage.invite_cancelled`, `stage.joined`, `stage.left` | `isStageEvent()` | `room` (the room's name), `identity`, `seat`, `by` (`app` or the participant), `reason` |
+| `live.started`, `live.ended` | `isLiveEvent()` | `live` |
+| `audio_room.opened`, `audio_room.closed` | `isAudioRoomEvent()` | `audio_room` |
+| `meeting.started`, `meeting.ended`, `meeting.participant_waiting`, `meeting.participant_admitted`, `meeting.participant_denied` | `isMeetingEvent()` | `meeting`, and `participant` on the participant events |
+
+For one discriminated union of every event, ask `verifyWebhook` for `PiShiftWebhookEvent` and switch on `event.event`:
+
+```ts
+import { verifyWebhook, type PiShiftWebhookEvent } from '@pishift/live';
+
+const event = verifyWebhook<PiShiftWebhookEvent>(req.body, req.header('X-PiShift-Signature'), secret);
+switch (event.event) {
+    case 'meeting.participant_waiting':
+        notifyHost(event.meeting.host.identity, event.participant.name); // admit or deny
+        break;
+    case 'stage.hand_raised':
+        showHand(event.room, event.identity);
+        break;
+    case 'live.ended':
+        saveStats(event.live.id, event.live.peak_viewers, event.live.duration_seconds);
+        break;
+    default:
+        // events added to the API after this version
+}
+```
+
 ## Development
 
 ```bash
@@ -167,4 +282,4 @@ npm run sync-openapi   # refresh test/fixtures/openapi.yaml from the API
 PISHIFT_LIVE_URL=… PISHIFT_LIVE_KEY=… npm run smoke   # end-to-end against a server
 ```
 
-The OpenAPI test fails when the API gains an operation this library has no method for. Pushing a `v*` tag publishes to GitHub Packages.
+The OpenAPI test fails when the API gains an operation this library has no method for (the recording endpoints are listed there as not yet covered). Pushing a `v*` tag publishes to GitHub Packages.

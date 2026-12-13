@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { InvalidSignatureError } from './errors.js';
-import type { CallPush, CallWebhookEvent, WebhookEvent } from './types.js';
+import type { AudioRoomWebhookEvent, CallPush, CallWebhookEvent, LiveWebhookEvent, MeetingWebhookEvent, StageWebhookEvent, WebhookEvent } from './types.js';
 
 /** Seconds a signature stays valid; older deliveries are refused as replays. */
 export const WEBHOOK_TOLERANCE = 300;
@@ -20,8 +20,16 @@ export interface VerifyOptions {
  * Verifies a webhook and returns its event. Pass the raw body exactly as
  * received (a string or Buffer, not re-serialized JSON) and the
  * X-PiShift-Signature header.
+ *
+ * Ask for `verifyWebhook<PiShiftWebhookEvent>(…)` to get a union you can
+ * narrow with `switch (event.event)`.
  */
-export function verifyWebhook(body: string | Uint8Array, signatureHeader: string | null | undefined, secret: string, options: VerifyOptions = {}): WebhookEvent {
+export function verifyWebhook<T extends { event: string } = WebhookEvent>(
+    body: string | Uint8Array,
+    signatureHeader: string | null | undefined,
+    secret: string,
+    options: VerifyOptions = {},
+): T {
     if (!secret) throw new InvalidSignatureError('No webhook secret configured.', 'invalid_signature');
 
     const raw = typeof body === 'string' ? body : Buffer.from(body).toString('utf8');
@@ -55,15 +63,42 @@ export function verifyWebhook(body: string | Uint8Array, signatureHeader: string
     if (!valid) throw new InvalidSignatureError('The webhook signature does not match.', 'invalid_signature');
 
     try {
-        return JSON.parse(raw) as WebhookEvent;
+        return JSON.parse(raw) as T;
     } catch {
         throw new InvalidSignatureError('The webhook body is not JSON.', 'invalid_body');
     }
 }
 
+type AnyEvent = { event: string };
+
+const hasObject = (event: AnyEvent, key: string): boolean => {
+    const value = (event as Record<string, unknown>)[key];
+    return typeof value === 'object' && value !== null;
+};
+
 /** Narrows a verified webhook to a call event (call.ringing, call.accepted, …). */
-export function isCallEvent(event: WebhookEvent): event is WebhookEvent & CallWebhookEvent {
-    return typeof event.event === 'string' && event.event.startsWith('call.') && typeof event.call === 'object' && event.call !== null;
+export function isCallEvent<T extends AnyEvent>(event: T): event is T & CallWebhookEvent {
+    return typeof event.event === 'string' && event.event.startsWith('call.') && hasObject(event, 'call');
+}
+
+/** Narrows a verified webhook to a stage event (stage.hand_raised, stage.joined, …); its `room` is the room's name. */
+export function isStageEvent<T extends AnyEvent>(event: T): event is T & StageWebhookEvent {
+    return typeof event.event === 'string' && event.event.startsWith('stage.') && typeof (event as Record<string, unknown>).room === 'string';
+}
+
+/** Narrows a verified webhook to a live event (live.started, live.ended). */
+export function isLiveEvent<T extends AnyEvent>(event: T): event is T & LiveWebhookEvent {
+    return typeof event.event === 'string' && event.event.startsWith('live.') && hasObject(event, 'live');
+}
+
+/** Narrows a verified webhook to an audio room event (audio_room.opened, audio_room.closed). */
+export function isAudioRoomEvent<T extends AnyEvent>(event: T): event is T & AudioRoomWebhookEvent {
+    return typeof event.event === 'string' && event.event.startsWith('audio_room.') && hasObject(event, 'audio_room');
+}
+
+/** Narrows a verified webhook to a meeting event (meeting.started, meeting.participant_waiting, …). */
+export function isMeetingEvent<T extends AnyEvent>(event: T): event is T & MeetingWebhookEvent {
+    return typeof event.event === 'string' && event.event.startsWith('meeting.') && hasObject(event, 'meeting');
 }
 
 /** Ringing goes as an APNs VoIP push (for CallKit); stopping as a background push. */

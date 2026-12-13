@@ -34,6 +34,16 @@ tags:
       description: Ringing, answering and ending calls between an app's users.
     - name: Rooms
       description: Live rooms and the people in them.
+    - name: Audio rooms
+      description: Audio-only rooms with a host, speakers on numbered seats and listeners.
+    - name: Meetings
+      description: Scheduled meetings and classes with a lobby and host controls.
+    - name: Lives
+      description: Live streams, one host broadcasting to an audience.
+    - name: Recordings
+      description: Room recordings uploaded to the project's own S3-compatible bucket.
+    - name: Stage
+      description: Who is on a room's stage (may publish) and who is in the audience; raised hands, invitations and seats.
     - name: Sessions
       description: History of rooms and participants.
     - name: Usage
@@ -580,6 +590,741 @@ paths:
                 '422':
                     $ref: '#/components/responses/ValidationFailed'
 
+    /api/v1/audio-rooms:
+        get:
+            tags: [Audio rooms]
+            operationId: listAudioRooms
+            summary: List audio rooms
+            parameters:
+                - name: state
+                  in: query
+                  description: '`active` is waiting or open.'
+                  schema:
+                      type: string
+                      enum: [active, waiting, open, closed]
+                - name: host
+                  in: query
+                  schema:
+                      $ref: '#/components/schemas/Identity'
+                - name: from
+                  in: query
+                  schema:
+                      type: string
+                      format: date
+                - name: to
+                  in: query
+                  schema:
+                      type: string
+                      format: date
+                - $ref: '#/components/parameters/PerPage'
+            responses:
+                '200':
+                    description: Newest first.
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data, meta]
+                                properties:
+                                    data:
+                                        type: array
+                                        items:
+                                            $ref: '#/components/schemas/AudioRoom'
+                                    meta:
+                                        $ref: '#/components/schemas/PageMeta'
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+                '403':
+                    description: 'Audio rooms are switched off for the project (`service_disabled`).'
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+
+        post:
+            tags: [Audio rooms]
+            operationId: openAudioRoom
+            summary: Open an audio room
+            description: "Creates an audio room for a host, with numbered seats for speakers, and returns the host's way in (microphone only). The room is `waiting` until the host connects, then `open` (the `audio_room.opened` webhook). Listeners raise hands and come up through the stage API on the room's `room`, which only ever grants the microphone here; the host doesn't take a seat. A host has one room open at a time. Send an `Idempotency-Key` header to make retries safe."
+            parameters:
+                - name: Idempotency-Key
+                  in: header
+                  schema:
+                      type: string
+                      maxLength: 128
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            required: [host]
+                            properties:
+                                host:
+                                    type: object
+                                    required: [identity]
+                                    properties:
+                                        identity:
+                                            $ref: '#/components/schemas/Identity'
+                                        name:
+                                            type: [string, 'null']
+                                            maxLength: 255
+                                title:
+                                    type: [string, 'null']
+                                    maxLength: 255
+                                metadata:
+                                    type: [object, 'null']
+                                    description: Up to 4 KB of JSON, returned as is.
+                                chat:
+                                    type: boolean
+                                    default: true
+                                    description: Whether listeners may send data messages (chat, reactions).
+                                seats:
+                                    type: integer
+                                    minimum: 1
+                                    maximum: 50
+                                    default: 8
+                                    description: Seats for speakers besides the host.
+                                ttl:
+                                    type: integer
+                                    minimum: 60
+                                    maximum: 21600
+                        example:
+                            host:
+                                identity: teacher-3
+                                name: Amina
+                            title: Friday circle
+                            seats: 6
+            responses:
+                '201':
+                    description: Opened.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/AudioRoomWithJoin'
+                '200':
+                    description: A retry with the same `Idempotency-Key`; the first request's room.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/AudioRoomWithJoin'
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+                '403':
+                    description: 'Audio rooms are switched off for the project (`service_disabled`).'
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                '409':
+                    description: 'The host already has an open audio room (`host_already_hosting`), or the key was used for another host (`idempotency_conflict`).'
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                '422':
+                    $ref: '#/components/responses/ValidationFailed'
+
+    /api/v1/audio-rooms/{audioRoom}:
+        parameters:
+            - $ref: '#/components/parameters/AudioRoomId'
+        get:
+            tags: [Audio rooms]
+            operationId: getAudioRoom
+            summary: An audio room
+            responses:
+                '200':
+                    description: The room, with its seats and counts.
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data:
+                                        $ref: '#/components/schemas/AudioRoom'
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+                '403':
+                    description: 'Audio rooms are switched off for the project (`service_disabled`).'
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                '404':
+                    $ref: '#/components/responses/NotFound'
+
+    /api/v1/audio-rooms/{audioRoom}/join:
+        parameters:
+            - $ref: '#/components/parameters/AudioRoomId'
+        post:
+            tags: [Audio rooms]
+            operationId: joinAudioRoom
+            summary: A way into an audio room
+            description: 'The host gets their microphone; anyone else listens until brought on stage.'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            required: [identity]
+                            properties:
+                                identity:
+                                    $ref: '#/components/schemas/Identity'
+                                name:
+                                    type: [string, 'null']
+                                    maxLength: 255
+                                ttl:
+                                    type: integer
+                                    minimum: 60
+                                    maximum: 21600
+                        example:
+                            identity: student-42
+            responses:
+                '200':
+                    description: The room and the way in.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/AudioRoomWithJoin'
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+                '403':
+                    description: 'Audio rooms are switched off for the project (`service_disabled`).'
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                '404':
+                    $ref: '#/components/responses/NotFound'
+                '409':
+                    description: 'The room is closed (`audio_room_closed`).'
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                '422':
+                    $ref: '#/components/responses/ValidationFailed'
+                '429':
+                    description: 'The room is full (`room_full`) or the project has too many rooms open (`too_many_rooms`).'
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                '503':
+                    $ref: '#/components/responses/MediaUnavailable'
+
+    /api/v1/audio-rooms/{audioRoom}/speakers/{identity}/mute:
+        parameters:
+            - $ref: '#/components/parameters/AudioRoomId'
+            - $ref: '#/components/parameters/Identity'
+        post:
+            tags: [Audio rooms]
+            operationId: muteAudioRoomSpeaker
+            summary: Mute a speaker
+            description: "Mutes (or unmutes with `muted: false`) someone's microphone. They can unmute themselves while on stage; send them back to take the microphone away."
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            properties:
+                                muted:
+                                    type: boolean
+                                    default: true
+            responses:
+                '200':
+                    description: Done.
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data:
+                                        type: object
+                                        required: [identity, track_sid, muted]
+                                        properties:
+                                            identity:
+                                                $ref: '#/components/schemas/Identity'
+                                            track_sid:
+                                                type: string
+                                            muted:
+                                                type: boolean
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+                '403':
+                    description: 'Audio rooms are switched off for the project (`service_disabled`).'
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                '404':
+                    description: 'No such room, or the person is not in it (`not_in_room`).'
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                '409':
+                    description: "The room is closed (`audio_room_closed`), or the person isn't publishing a microphone (`no_microphone`)."
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                '503':
+                    $ref: '#/components/responses/MediaUnavailable'
+
+    /api/v1/audio-rooms/{audioRoom}/close:
+        parameters:
+            - $ref: '#/components/parameters/AudioRoomId'
+        post:
+            tags: [Audio rooms]
+            operationId: closeAudioRoom
+            summary: Close an audio room
+            description: 'Closes the room for everyone and sends `audio_room.closed`. Closing a closed room changes nothing.'
+            responses:
+                '200':
+                    description: The closed room.
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data:
+                                        $ref: '#/components/schemas/AudioRoom'
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+                '403':
+                    description: 'Audio rooms are switched off for the project (`service_disabled`).'
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                '404':
+                    $ref: '#/components/responses/NotFound'
+                '503':
+                    $ref: '#/components/responses/MediaUnavailable'
+
+    /api/v1/lives:
+        get:
+            tags: [Lives]
+            operationId: listLives
+            summary: List lives
+            parameters:
+                - name: state
+                  in: query
+                  description: '`open` is waiting or on air.'
+                  schema:
+                      type: string
+                      enum: [open, waiting, live, ended]
+                - name: host
+                  in: query
+                  schema:
+                      $ref: '#/components/schemas/Identity'
+                - name: from
+                  in: query
+                  schema:
+                      type: string
+                      format: date
+                - name: to
+                  in: query
+                  schema:
+                      type: string
+                      format: date
+                - $ref: '#/components/parameters/PerPage'
+            responses:
+                '200':
+                    description: Newest first.
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data, meta]
+                                properties:
+                                    data:
+                                        type: array
+                                        items:
+                                            $ref: '#/components/schemas/Live'
+                                    meta:
+                                        $ref: '#/components/schemas/PageMeta'
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+                '403':
+                    description: 'Live streaming is switched off for the project (`service_disabled`).'
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+
+        post:
+            tags: [Lives]
+            operationId: startLive
+            summary: Start a live
+            description: 'Creates a live for a host and returns the hosts way in (camera, microphone and screen). The live is `waiting` until the host connects, then `live` (the `live.started` webhook). A host has one open live at a time. Send an `Idempotency-Key` header to make retries safe. Viewers come on stage as co-hosts through the stage API on the lives `room`.'
+            parameters:
+                - name: Idempotency-Key
+                  in: header
+                  schema:
+                      type: string
+                      maxLength: 128
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            required: [host]
+                            properties:
+                                host:
+                                    type: object
+                                    required: [identity]
+                                    properties:
+                                        identity:
+                                            $ref: '#/components/schemas/Identity'
+                                        name:
+                                            type: [string, 'null']
+                                            maxLength: 255
+                                title:
+                                    type: [string, 'null']
+                                    maxLength: 255
+                                metadata:
+                                    type: [object, 'null']
+                                    description: Up to 4 KB of JSON, returned as is.
+                                chat:
+                                    type: boolean
+                                    default: true
+                                    description: Whether viewers may send data messages (chat, reactions).
+                                ttl:
+                                    type: integer
+                                    minimum: 60
+                                    maximum: 21600
+                        example:
+                            host:
+                                identity: teacher-3
+                                name: Amina
+                            title: Maths revision
+                            chat: true
+            responses:
+                '201':
+                    description: Started.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/LiveWithJoin'
+                '200':
+                    description: A retry with the same `Idempotency-Key`; the first request's live.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/LiveWithJoin'
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+                '403':
+                    description: 'Live streaming is switched off for the project (`service_disabled`).'
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                '409':
+                    description: 'The host already has an open live (`host_already_live`), or the key was used for another host (`idempotency_conflict`).'
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                '422':
+                    $ref: '#/components/responses/ValidationFailed'
+                '503':
+                    $ref: '#/components/responses/MediaUnavailable'
+
+    /api/v1/lives/{live}:
+        parameters:
+            - $ref: '#/components/parameters/LiveId'
+        get:
+            tags: [Lives]
+            operationId: getLive
+            summary: A live
+            responses:
+                '200':
+                    description: The live, with its viewer counts.
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data:
+                                        $ref: '#/components/schemas/Live'
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+                '403':
+                    description: 'Live streaming is switched off for the project (`service_disabled`).'
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                '404':
+                    $ref: '#/components/responses/NotFound'
+
+    /api/v1/lives/{live}/join:
+        parameters:
+            - $ref: '#/components/parameters/LiveId'
+        post:
+            tags: [Lives]
+            operationId: joinLive
+            summary: A way into a live
+            description: 'The host gets publishing rights again; anyone else is a viewer who watches (and chats if the live allows).'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            required: [identity]
+                            properties:
+                                identity:
+                                    $ref: '#/components/schemas/Identity'
+                                name:
+                                    type: [string, 'null']
+                                    maxLength: 255
+                                ttl:
+                                    type: integer
+                                    minimum: 60
+                                    maximum: 21600
+                        example:
+                            identity: student-42
+                            name: Yacine
+            responses:
+                '200':
+                    description: The live and the way in.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/LiveWithJoin'
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+                '403':
+                    description: 'Live streaming is switched off for the project (`service_disabled`).'
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                '404':
+                    $ref: '#/components/responses/NotFound'
+                '409':
+                    description: 'The live has ended (`live_ended`).'
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                '422':
+                    $ref: '#/components/responses/ValidationFailed'
+                '429':
+                    description: 'The room is full (`room_full`) or the project has too many rooms open (`too_many_rooms`).'
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                '503':
+                    $ref: '#/components/responses/MediaUnavailable'
+
+    /api/v1/lives/{live}/end:
+        parameters:
+            - $ref: '#/components/parameters/LiveId'
+        post:
+            tags: [Lives]
+            operationId: endLive
+            summary: End a live
+            description: 'Closes the room for everyone and sends `live.ended`. Ending an ended live changes nothing.'
+            responses:
+                '200':
+                    description: The ended live.
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data:
+                                        $ref: '#/components/schemas/Live'
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+                '403':
+                    description: 'Live streaming is switched off for the project (`service_disabled`).'
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                '404':
+                    $ref: '#/components/responses/NotFound'
+                '503':
+                    $ref: '#/components/responses/MediaUnavailable'
+
+    /api/v1/recordings:
+        get:
+            tags: [Recordings]
+            operationId: listRecordings
+            summary: List recordings
+            description: 'Newest first. Filter by `room` or `status`.'
+            parameters:
+                - name: room
+                  in: query
+                  schema:
+                      $ref: '#/components/schemas/RoomName'
+                - $ref: '#/components/parameters/RecordingStatus'
+                - $ref: '#/components/parameters/PerPage'
+            responses:
+                '200':
+                    $ref: '#/components/responses/RecordingList'
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+                '403':
+                    description: 'Recording is switched off for the project (`service_disabled`).'
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                '422':
+                    $ref: '#/components/responses/ValidationFailed'
+
+    /api/v1/recordings/{recording}:
+        parameters:
+            - $ref: '#/components/parameters/RecordingId'
+        get:
+            tags: [Recordings]
+            operationId: getRecording
+            summary: A recording
+            responses:
+                '200':
+                    $ref: '#/components/responses/OneRecording'
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+                '403':
+                    description: 'Recording is switched off for the project (`service_disabled`).'
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                '404':
+                    $ref: '#/components/responses/NotFound'
+
+    /api/v1/rooms/{room}/recordings:
+        parameters:
+            - $ref: '#/components/parameters/Room'
+        get:
+            tags: [Recordings]
+            operationId: listRoomRecordings
+            summary: A room's recordings
+            parameters:
+                - $ref: '#/components/parameters/RecordingStatus'
+                - $ref: '#/components/parameters/PerPage'
+            responses:
+                '200':
+                    $ref: '#/components/responses/RecordingList'
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+                '403':
+                    description: 'Recording is switched off for the project (`service_disabled`).'
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                '422':
+                    $ref: '#/components/responses/ValidationFailed'
+        post:
+            tags: [Recordings]
+            operationId: startRecording
+            summary: Start recording a room
+            description: "Records everyone in the open room as one MP4 (room composite) into the project's bucket, at `folder/room/date-id.mp4`. The resolution is capped by the project's Recording setting. The recording is `starting` until the recorder joins (`recording.started`), then `recording`; `recording.ended` carries the file. A project runs at most 3 recordings at a time."
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            properties:
+                                layout:
+                                    type: string
+                                    enum: [grid, speaker, single-speaker]
+                                    default: grid
+                                resolution:
+                                    type: string
+                                    enum: [720p, 1080p]
+                                    description: 'Defaults to the highest the project allows.'
+                        example:
+                            layout: speaker
+                            resolution: 720p
+            responses:
+                '201':
+                    $ref: '#/components/responses/OneRecording'
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+                '403':
+                    description: 'Recording is switched off for the project (`service_disabled`).'
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                '404':
+                    description: 'Nobody is in the room (`room_not_found`): a room is recorded while it is open.'
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                '409':
+                    description: 'The room is already being recorded (`already_recording`).'
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                '422':
+                    description: 'Invalid input, recording not available on this server (`service_unavailable`), or no recording storage set (`storage_missing`).'
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                '429':
+                    description: 'The project already runs 3 recordings (`too_many_recordings`).'
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                '503':
+                    description: 'The recorder could not start (`recording_unavailable`). Try again in a minute.'
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+
+    /api/v1/rooms/{room}/recordings/{recording}:
+        parameters:
+            - $ref: '#/components/parameters/Room'
+            - $ref: '#/components/parameters/RecordingId'
+        delete:
+            tags: [Recordings]
+            operationId: stopRecording
+            summary: Stop a recording
+            description: 'The recording becomes `stopping` while the file is finished and uploaded; `recording.ended` follows. Stopping a finished recording changes nothing.'
+            responses:
+                '200':
+                    $ref: '#/components/responses/OneRecording'
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+                '403':
+                    description: 'Recording is switched off for the project (`service_disabled`).'
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                '404':
+                    $ref: '#/components/responses/NotFound'
+                '503':
+                    description: 'The recorder could not be reached (`recording_unavailable`).'
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+
     /api/v1/rooms:
         get:
             tags: [Rooms]
@@ -847,6 +1592,336 @@ paths:
                 '503':
                     $ref: '#/components/responses/MediaUnavailable'
 
+    /api/v1/rooms/{room}/stage:
+        parameters:
+            - $ref: '#/components/parameters/Room'
+        get:
+            tags: [Stage]
+            operationId: getStage
+            summary: A room's stage
+            description: Who is on stage, who is invited, and raised hands in the order they went up. A stage that was never used has no seats and allows the microphone and camera.
+            responses:
+                '200':
+                    $ref: '#/components/responses/StageResponse'
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+        patch:
+            tags: [Stage]
+            operationId: updateStage
+            summary: Set the stage's seats and what people on it may publish
+            description: |
+                `seats` gives the stage numbered seats (null for an open stage); people already up are
+                seated in the order they came up, and fewer seats than people up is refused
+                (`stage_full`). `sources` is what people on stage may publish; it applies to everyone
+                already up.
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            properties:
+                                seats:
+                                    type: [integer, 'null']
+                                    minimum: 1
+                                    maximum: 50
+                                sources:
+                                    type: array
+                                    maxItems: 3
+                                    items:
+                                        $ref: '#/components/schemas/StageSource'
+                        example:
+                            seats: 8
+                            sources: [microphone]
+            responses:
+                '200':
+                    $ref: '#/components/responses/StageResponse'
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+                '409':
+                    $ref: '#/components/responses/StageConflict'
+                '422':
+                    $ref: '#/components/responses/ValidationFailed'
+                '503':
+                    $ref: '#/components/responses/MediaUnavailable'
+
+    /api/v1/rooms/{room}/stage/seats/{seat}/lock:
+        parameters:
+            - $ref: '#/components/parameters/Room'
+            - $ref: '#/components/parameters/Seat'
+        post:
+            tags: [Stage]
+            operationId: lockSeat
+            summary: Lock a seat
+            description: 'Nobody can be invited to or brought to a locked seat. A taken seat must be emptied first (`seat_taken`).'
+            responses:
+                '200':
+                    $ref: '#/components/responses/StageResponse'
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+                '409':
+                    $ref: '#/components/responses/StageConflict'
+                '422':
+                    $ref: '#/components/responses/ValidationFailed'
+        delete:
+            tags: [Stage]
+            operationId: unlockSeat
+            summary: Unlock a seat
+            description: 'The seat can be used again.'
+            responses:
+                '200':
+                    $ref: '#/components/responses/StageResponse'
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+                '409':
+                    $ref: '#/components/responses/StageConflict'
+                '422':
+                    $ref: '#/components/responses/ValidationFailed'
+
+    /api/v1/rooms/{room}/stage/{identity}/invite:
+        parameters:
+            - $ref: '#/components/parameters/Room'
+            - $ref: '#/components/parameters/Identity'
+        post:
+            tags: [Stage]
+            operationId: inviteToStage
+            summary: Invite someone to the stage
+            description: 'They must be in the room. Their seat is kept until they accept or refuse from their app; they publish nothing until they accept.'
+            requestBody:
+                required: false
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            properties:
+                                seat:
+                                    type: [integer, 'null']
+                                    minimum: 1
+                                    maximum: 50
+                                    description: A seat number on a stage with seats; the lowest free seat when left out.
+                        example:
+                            seat: 2
+            responses:
+                '200':
+                    $ref: '#/components/responses/StageMemberResponse'
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+                '404':
+                    $ref: '#/components/responses/NotInRoom'
+                '409':
+                    $ref: '#/components/responses/StageConflict'
+                '422':
+                    $ref: '#/components/responses/ValidationFailed'
+                '503':
+                    $ref: '#/components/responses/MediaUnavailable'
+
+    /api/v1/rooms/{room}/stage/{identity}/bring:
+        parameters:
+            - $ref: '#/components/parameters/Room'
+            - $ref: '#/components/parameters/Identity'
+        post:
+            tags: [Stage]
+            operationId: bringOnStage
+            summary: Bring someone on stage now
+            description: "They may publish the stage's sources at once, and their raised hand goes down. For someone already up, moves them to `seat`."
+            requestBody:
+                required: false
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            properties:
+                                seat:
+                                    type: [integer, 'null']
+                                    minimum: 1
+                                    maximum: 50
+                                    description: A seat number on a stage with seats; the lowest free seat when left out.
+                        example:
+                            seat: 2
+            responses:
+                '200':
+                    $ref: '#/components/responses/StageMemberResponse'
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+                '404':
+                    $ref: '#/components/responses/NotInRoom'
+                '409':
+                    $ref: '#/components/responses/StageConflict'
+                '422':
+                    $ref: '#/components/responses/ValidationFailed'
+                '503':
+                    $ref: '#/components/responses/MediaUnavailable'
+
+    /api/v1/rooms/{room}/stage/{identity}/send-back:
+        parameters:
+            - $ref: '#/components/parameters/Room'
+            - $ref: '#/components/parameters/Identity'
+        post:
+            tags: [Stage]
+            operationId: sendBackToAudience
+            summary: Send someone back to the audience
+            description: 'They stop publishing and their seat is freed. For someone invited but not up yet, takes the invitation back.'
+            responses:
+                '200':
+                    $ref: '#/components/responses/StageMemberResponse'
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+                '404':
+                    $ref: '#/components/responses/NotInRoom'
+                '409':
+                    $ref: '#/components/responses/StageConflict'
+                '422':
+                    $ref: '#/components/responses/ValidationFailed'
+                '503':
+                    $ref: '#/components/responses/MediaUnavailable'
+
+    /api/v1/rooms/{room}/stage/{identity}/hand:
+        parameters:
+            - $ref: '#/components/parameters/Room'
+            - $ref: '#/components/parameters/Identity'
+        delete:
+            tags: [Stage]
+            operationId: lowerHandOf
+            summary: Lower someone's hand
+            description: "Nothing happens if their hand isn't up."
+            responses:
+                '200':
+                    $ref: '#/components/responses/StageMemberResponse'
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+                '404':
+                    $ref: '#/components/responses/NotInRoom'
+                '503':
+                    $ref: '#/components/responses/MediaUnavailable'
+
+    /api/v1/stage:
+        get:
+            tags: [Stage]
+            operationId: getMyStage
+            summary: The stage of my room (from the participant's app)
+            description: "Called by the participant's **app** with its own participant token as `Authorization: Bearer <participant token>`, for its own room."
+            security:
+                - participantToken: []
+            responses:
+                '200':
+                    $ref: '#/components/responses/StageResponse'
+                '401':
+                    $ref: '#/components/responses/InvalidParticipantToken'
+
+    /api/v1/stage/hand:
+        post:
+            tags: [Stage]
+            operationId: raiseMyHand
+            summary: Raise my hand (from the participant's app)
+            description: "Called by the participant's **app** with its own participant token as `Authorization: Bearer <participant token>`, for its own room. Raising it again keeps its place in the queue."
+            security:
+                - participantToken: []
+            responses:
+                '200':
+                    $ref: '#/components/responses/StageMemberResponse'
+                '401':
+                    $ref: '#/components/responses/InvalidParticipantToken'
+                '404':
+                    $ref: '#/components/responses/NotInRoom'
+                '409':
+                    $ref: '#/components/responses/StageConflict'
+                '503':
+                    $ref: '#/components/responses/MediaUnavailable'
+        delete:
+            tags: [Stage]
+            operationId: lowerMyHand
+            summary: Lower my hand (from the participant's app)
+            description: "Called by the participant's **app** with its own participant token as `Authorization: Bearer <participant token>`, for its own room."
+            security:
+                - participantToken: []
+            responses:
+                '200':
+                    $ref: '#/components/responses/StageMemberResponse'
+                '401':
+                    $ref: '#/components/responses/InvalidParticipantToken'
+                '404':
+                    $ref: '#/components/responses/NotInRoom'
+                '503':
+                    $ref: '#/components/responses/MediaUnavailable'
+
+    /api/v1/stage/invitation/accept:
+        post:
+            tags: [Stage]
+            operationId: acceptStageInvitation
+            summary: Accept my invitation to the stage (from the participant's app)
+            description: "Called by the participant's **app** with its own participant token as `Authorization: Bearer <participant token>`, for its own room. I come on stage in the seat kept for me."
+            security:
+                - participantToken: []
+            responses:
+                '200':
+                    $ref: '#/components/responses/StageMemberResponse'
+                '401':
+                    $ref: '#/components/responses/InvalidParticipantToken'
+                '429':
+                    description: Too many requests (`rate_limited`); 30 a minute per participant.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                '404':
+                    $ref: '#/components/responses/NotInRoom'
+                '409':
+                    $ref: '#/components/responses/StageConflict'
+                '503':
+                    $ref: '#/components/responses/MediaUnavailable'
+
+    /api/v1/stage/invitation/refuse:
+        post:
+            tags: [Stage]
+            operationId: refuseStageInvitation
+            summary: Refuse my invitation to the stage (from the participant's app)
+            description: "Called by the participant's **app** with its own participant token as `Authorization: Bearer <participant token>`, for its own room."
+            security:
+                - participantToken: []
+            responses:
+                '200':
+                    $ref: '#/components/responses/StageMemberResponse'
+                '401':
+                    $ref: '#/components/responses/InvalidParticipantToken'
+                '429':
+                    description: Too many requests (`rate_limited`); 30 a minute per participant.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                '404':
+                    $ref: '#/components/responses/NotInRoom'
+                '409':
+                    $ref: '#/components/responses/StageConflict'
+                '503':
+                    $ref: '#/components/responses/MediaUnavailable'
+
+    /api/v1/stage/leave:
+        post:
+            tags: [Stage]
+            operationId: leaveStage
+            summary: Step down from the stage (from the participant's app)
+            description: "Called by the participant's **app** with its own participant token as `Authorization: Bearer <participant token>`, for its own room. I stop publishing and go back to the audience."
+            security:
+                - participantToken: []
+            responses:
+                '200':
+                    $ref: '#/components/responses/StageMemberResponse'
+                '401':
+                    $ref: '#/components/responses/InvalidParticipantToken'
+                '429':
+                    description: Too many requests (`rate_limited`); 30 a minute per participant.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                '404':
+                    $ref: '#/components/responses/NotInRoom'
+                '409':
+                    $ref: '#/components/responses/StageConflict'
+                '503':
+                    $ref: '#/components/responses/MediaUnavailable'
+
     /api/v1/sessions:
         get:
             tags: [Sessions]
@@ -1059,6 +2134,640 @@ paths:
                             schema:
                                 $ref: '#/components/schemas/Error'
 
+    '/api/v1/meetings':
+        get:
+            tags: [Meetings]
+            operationId: listMeetings
+            summary: List meetings
+            parameters:
+                - name: state
+                  in: query
+                  description: '`open` is scheduled or live.'
+                  schema:
+                      type: string
+                      enum: [open, scheduled, live, ended, cancelled]
+                - name: host
+                  in: query
+                  schema:
+                      '$ref': '#/components/schemas/Identity'
+                - name: from
+                  in: query
+                  description: 'Starting on or after this day (UTC).'
+                  schema:
+                      type: string
+                      format: date
+                - name: to
+                  in: query
+                  description: 'Starting on or before this day (UTC).'
+                  schema:
+                      type: string
+                      format: date
+                - '$ref': '#/components/parameters/PerPage'
+            responses:
+                '200':
+                    description: Soonest first.
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data, meta]
+                                properties:
+                                    data:
+                                        type: array
+                                        items:
+                                            '$ref': '#/components/schemas/Meeting'
+                                    meta:
+                                        '$ref': '#/components/schemas/PageMeta'
+                '401':
+                    '$ref': '#/components/responses/Unauthenticated'
+                '403':
+                    description: 'Meetings are switched off for the project (`service_disabled`).'
+                    content:
+                        application/json:
+                            schema:
+                                '$ref': '#/components/schemas/Error'
+                '422':
+                    '$ref': '#/components/responses/ValidationFailed'
+        post:
+            tags: [Meetings]
+            operationId: scheduleMeeting
+            summary: Schedule a meeting
+            description: 'Schedules a meeting or class in its own room (`meeting_{id}`). Anyone may join from 15 minutes before `starts_at` until an hour after the planned end; the host may join early too. The meeting is `live` once someone connects (`meeting.started`) and `ended` when it is ended, the room closes or its time is over (`meeting.ended`). Send an `Idempotency-Key` header to make retries safe.'
+            parameters:
+                - name: Idempotency-Key
+                  in: header
+                  schema:
+                      type: string
+                      maxLength: 128
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            required: [host]
+                            properties:
+                                host:
+                                    type: object
+                                    required: [identity]
+                                    properties:
+                                        identity:
+                                            '$ref': '#/components/schemas/Identity'
+                                        name:
+                                            type: [string, 'null']
+                                            maxLength: 255
+                                title:
+                                    type: [string, 'null']
+                                    maxLength: 255
+                                starts_at:
+                                    type: [string, 'null']
+                                    format: date-time
+                                    description: Defaults to now. Within a day ago and a year ahead.
+                                duration_minutes:
+                                    type: integer
+                                    minimum: 5
+                                    maximum: 1440
+                                    default: 60
+                                passcode:
+                                    type: [string, 'null']
+                                    minLength: 4
+                                    maxLength: 64
+                                    description: 'Stored hashed; people other than the host must send it to join. `null` removes it.'
+                                lobby:
+                                    type: boolean
+                                    default: false
+                                    description: 'People other than the host wait, seeing and hearing nothing, until the host admits them.'
+                                screen_share:
+                                    type: string
+                                    enum: [everyone, host]
+                                    default: everyone
+                                metadata:
+                                    type: [object, 'null']
+                                    description: 'Up to 4 KB of JSON, returned as is.'
+                        example:
+                            host:
+                                identity: teacher-1
+                                name: Ustadh Ali
+                            title: 'Tajweed, lesson 4'
+                            starts_at: '2026-12-20T10:00:00Z'
+                            duration_minutes: 45
+                            passcode: '4821'
+                            lobby: true
+            responses:
+                '200':
+                    description: "A retry with the same `Idempotency-Key`: the first request's meeting."
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data:
+                                        '$ref': '#/components/schemas/Meeting'
+                '201':
+                    description: Scheduled.
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data:
+                                        '$ref': '#/components/schemas/Meeting'
+                '401':
+                    '$ref': '#/components/responses/Unauthenticated'
+                '403':
+                    description: 'Meetings are switched off for the project (`service_disabled`).'
+                    content:
+                        application/json:
+                            schema:
+                                '$ref': '#/components/schemas/Error'
+                '422':
+                    '$ref': '#/components/responses/ValidationFailed'
+    '/api/v1/meetings/{meeting}':
+        parameters:
+            - '$ref': '#/components/parameters/MeetingId'
+        get:
+            tags: [Meetings]
+            operationId: getMeeting
+            summary: A meeting
+            responses:
+                '200':
+                    description: The meeting.
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data:
+                                        '$ref': '#/components/schemas/Meeting'
+                '401':
+                    '$ref': '#/components/responses/Unauthenticated'
+                '403':
+                    description: 'Meetings are switched off for the project (`service_disabled`).'
+                    content:
+                        application/json:
+                            schema:
+                                '$ref': '#/components/schemas/Error'
+                '404':
+                    '$ref': '#/components/responses/NotFound'
+        patch:
+            tags: [Meetings]
+            operationId: updateMeeting
+            summary: Change a meeting
+            description: 'Changes any of its settings. A live meeting cannot be moved. Changing `screen_share` applies at once to everyone in the meeting; turning the lobby off admits everyone waiting.'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            properties:
+                                title:
+                                    type: [string, 'null']
+                                    maxLength: 255
+                                starts_at:
+                                    type: [string, 'null']
+                                    format: date-time
+                                    description: Defaults to now. Within a day ago and a year ahead.
+                                duration_minutes:
+                                    type: integer
+                                    minimum: 5
+                                    maximum: 1440
+                                    default: 60
+                                passcode:
+                                    type: [string, 'null']
+                                    minLength: 4
+                                    maxLength: 64
+                                    description: 'Stored hashed; people other than the host must send it to join. `null` removes it.'
+                                lobby:
+                                    type: boolean
+                                    default: false
+                                    description: 'People other than the host wait, seeing and hearing nothing, until the host admits them.'
+                                screen_share:
+                                    type: string
+                                    enum: [everyone, host]
+                                    default: everyone
+                                metadata:
+                                    type: [object, 'null']
+                                    description: 'Up to 4 KB of JSON, returned as is.'
+                        example:
+                            screen_share: host
+            responses:
+                '200':
+                    description: The meeting.
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data:
+                                        '$ref': '#/components/schemas/Meeting'
+                '401':
+                    '$ref': '#/components/responses/Unauthenticated'
+                '403':
+                    description: 'Meetings are switched off for the project (`service_disabled`).'
+                    content:
+                        application/json:
+                            schema:
+                                '$ref': '#/components/schemas/Error'
+                '404':
+                    '$ref': '#/components/responses/NotFound'
+                '409':
+                    description: 'The meeting is over (`meeting_over`), or it has started and cannot be moved (`meeting_started`).'
+                    content:
+                        application/json:
+                            schema:
+                                '$ref': '#/components/schemas/Error'
+                '422':
+                    '$ref': '#/components/responses/ValidationFailed'
+    '/api/v1/meetings/{meeting}/cancel':
+        parameters:
+            - '$ref': '#/components/parameters/MeetingId'
+        post:
+            tags: [Meetings]
+            operationId: cancelMeeting
+            summary: Cancel a meeting
+            description: Cancels a meeting that has not started. Cancelling twice changes nothing.
+            responses:
+                '200':
+                    description: The meeting.
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data:
+                                        '$ref': '#/components/schemas/Meeting'
+                '401':
+                    '$ref': '#/components/responses/Unauthenticated'
+                '403':
+                    description: 'Meetings are switched off for the project (`service_disabled`).'
+                    content:
+                        application/json:
+                            schema:
+                                '$ref': '#/components/schemas/Error'
+                '404':
+                    '$ref': '#/components/responses/NotFound'
+                '409':
+                    description: 'The meeting has started: end it instead (`meeting_started`).'
+                    content:
+                        application/json:
+                            schema:
+                                '$ref': '#/components/schemas/Error'
+    '/api/v1/meetings/{meeting}/join':
+        parameters:
+            - '$ref': '#/components/parameters/MeetingId'
+        post:
+            tags: [Meetings]
+            operationId: joinMeeting
+            summary: A way into a meeting
+            description: "The host gets camera, microphone and screen share. Others need the passcode (if any) and the meeting's window; with the lobby on they get `role: waiting` and a token that sees and hears nothing, hidden from the room, until the host admits them (their permissions then change without reconnecting). People admitted once go straight in next time; denied or removed people are refused."
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            required: [identity]
+                            properties:
+                                identity:
+                                    '$ref': '#/components/schemas/Identity'
+                                name:
+                                    type: [string, 'null']
+                                    maxLength: 255
+                                passcode:
+                                    type: [string, 'null']
+                                    maxLength: 64
+                                ttl:
+                                    type: integer
+                                    minimum: 60
+                                    maximum: 21600
+                        example:
+                            identity: student-42
+                            name: Aicha
+                            passcode: '4821'
+            responses:
+                '200':
+                    description: The meeting and the way in.
+                    content:
+                        application/json:
+                            schema:
+                                '$ref': '#/components/schemas/MeetingWithJoin'
+                '401':
+                    '$ref': '#/components/responses/Unauthenticated'
+                '403':
+                    description: 'Meetings are switched off (`service_disabled`), the passcode is wrong (`wrong_passcode`), or the host denied or removed this person (`not_allowed`).'
+                    content:
+                        application/json:
+                            schema:
+                                '$ref': '#/components/schemas/Error'
+                '404':
+                    '$ref': '#/components/responses/NotFound'
+                '409':
+                    description: 'Too early (`meeting_not_open`), too late (`meeting_closed`), or over (`meeting_over`).'
+                    content:
+                        application/json:
+                            schema:
+                                '$ref': '#/components/schemas/Error'
+                '422':
+                    '$ref': '#/components/responses/ValidationFailed'
+                '429':
+                    description: 'The room is full (`room_full`) or the project has too many rooms open (`too_many_rooms`).'
+                    content:
+                        application/json:
+                            schema:
+                                '$ref': '#/components/schemas/Error'
+                '503':
+                    '$ref': '#/components/responses/MediaUnavailable'
+    '/api/v1/meetings/{meeting}/end':
+        parameters:
+            - '$ref': '#/components/parameters/MeetingId'
+        post:
+            tags: [Meetings]
+            operationId: endMeeting
+            summary: End a meeting for everyone
+            description: 'Disconnects everyone, closes the room and sends `meeting.ended`. Ending an ended meeting changes nothing.'
+            responses:
+                '200':
+                    description: The meeting.
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data:
+                                        '$ref': '#/components/schemas/Meeting'
+                '401':
+                    '$ref': '#/components/responses/Unauthenticated'
+                '403':
+                    description: 'Meetings are switched off for the project (`service_disabled`).'
+                    content:
+                        application/json:
+                            schema:
+                                '$ref': '#/components/schemas/Error'
+                '404':
+                    '$ref': '#/components/responses/NotFound'
+                '503':
+                    '$ref': '#/components/responses/MediaUnavailable'
+    '/api/v1/meetings/{meeting}/mute-all':
+        parameters:
+            - '$ref': '#/components/parameters/MeetingId'
+        post:
+            tags: [Meetings]
+            operationId: muteAllInMeeting
+            summary: Mute everyone
+            description: "Mutes every microphone but the host's. People may unmute themselves."
+            responses:
+                '200':
+                    description: How many people were muted.
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data:
+                                        type: object
+                                        required: [muted_participants]
+                                        properties:
+                                            muted_participants:
+                                                type: integer
+                '401':
+                    '$ref': '#/components/responses/Unauthenticated'
+                '403':
+                    description: 'Meetings are switched off for the project (`service_disabled`).'
+                    content:
+                        application/json:
+                            schema:
+                                '$ref': '#/components/schemas/Error'
+                '404':
+                    '$ref': '#/components/responses/NotFound'
+                '409':
+                    description: 'The meeting has ended or was cancelled (`meeting_over`).'
+                    content:
+                        application/json:
+                            schema:
+                                '$ref': '#/components/schemas/Error'
+                '503':
+                    '$ref': '#/components/responses/MediaUnavailable'
+    '/api/v1/meetings/{meeting}/participants':
+        parameters:
+            - '$ref': '#/components/parameters/MeetingId'
+        get:
+            tags: [Meetings]
+            operationId: listMeetingParticipants
+            summary: Who asked to join
+            description: 'Everyone but the host who asked to join, oldest first; `status=waiting` is the lobby.'
+            parameters:
+                - name: status
+                  in: query
+                  schema:
+                      type: string
+                      enum: [waiting, admitted, denied, removed]
+            responses:
+                '200':
+                    description: The people.
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data:
+                                        type: array
+                                        items:
+                                            '$ref': '#/components/schemas/MeetingParticipant'
+                '401':
+                    '$ref': '#/components/responses/Unauthenticated'
+                '403':
+                    description: 'Meetings are switched off for the project (`service_disabled`).'
+                    content:
+                        application/json:
+                            schema:
+                                '$ref': '#/components/schemas/Error'
+                '404':
+                    '$ref': '#/components/responses/NotFound'
+                '422':
+                    '$ref': '#/components/responses/ValidationFailed'
+    '/api/v1/meetings/{meeting}/participants/{identity}':
+        parameters:
+            - '$ref': '#/components/parameters/MeetingId'
+            - '$ref': '#/components/parameters/Identity'
+        delete:
+            tags: [Meetings]
+            operationId: removeMeetingParticipant
+            summary: Remove someone
+            description: 'Disconnects them; they cannot join this meeting again.'
+            responses:
+                '200':
+                    description: Removed.
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data:
+                                        type: object
+                                        required: [identity, status]
+                                        properties:
+                                            identity:
+                                                '$ref': '#/components/schemas/Identity'
+                                            status:
+                                                type: string
+                                                enum: [removed]
+                '401':
+                    '$ref': '#/components/responses/Unauthenticated'
+                '403':
+                    description: 'Meetings are switched off for the project (`service_disabled`).'
+                    content:
+                        application/json:
+                            schema:
+                                '$ref': '#/components/schemas/Error'
+                '404':
+                    '$ref': '#/components/responses/NotFound'
+                '409':
+                    description: 'The meeting is over (`meeting_over`), or this is the host (`cannot_remove_host`).'
+                    content:
+                        application/json:
+                            schema:
+                                '$ref': '#/components/schemas/Error'
+                '503':
+                    '$ref': '#/components/responses/MediaUnavailable'
+    '/api/v1/meetings/{meeting}/participants/{identity}/admit':
+        parameters:
+            - '$ref': '#/components/parameters/MeetingId'
+            - '$ref': '#/components/parameters/Identity'
+        post:
+            tags: [Meetings]
+            operationId: admitMeetingParticipant
+            summary: Admit someone from the lobby
+            description: 'They see, hear and speak at once, and `meeting.participant_admitted` is sent.'
+            responses:
+                '200':
+                    description: Their decision.
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data:
+                                        '$ref': '#/components/schemas/MeetingParticipant'
+                '401':
+                    '$ref': '#/components/responses/Unauthenticated'
+                '403':
+                    description: 'Meetings are switched off for the project (`service_disabled`).'
+                    content:
+                        application/json:
+                            schema:
+                                '$ref': '#/components/schemas/Error'
+                '404':
+                    description: 'No such meeting, or this person has not asked to join (`not_found`).'
+                    content:
+                        application/json:
+                            schema:
+                                '$ref': '#/components/schemas/Error'
+                '409':
+                    description: 'The meeting has ended or was cancelled (`meeting_over`).'
+                    content:
+                        application/json:
+                            schema:
+                                '$ref': '#/components/schemas/Error'
+    '/api/v1/meetings/{meeting}/participants/{identity}/deny':
+        parameters:
+            - '$ref': '#/components/parameters/MeetingId'
+            - '$ref': '#/components/parameters/Identity'
+        post:
+            tags: [Meetings]
+            operationId: denyMeetingParticipant
+            summary: Turn someone away
+            description: 'Disconnects them, refuses their later joins and sends `meeting.participant_denied`.'
+            responses:
+                '200':
+                    description: Their decision.
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data:
+                                        '$ref': '#/components/schemas/MeetingParticipant'
+                '401':
+                    '$ref': '#/components/responses/Unauthenticated'
+                '403':
+                    description: 'Meetings are switched off for the project (`service_disabled`).'
+                    content:
+                        application/json:
+                            schema:
+                                '$ref': '#/components/schemas/Error'
+                '404':
+                    description: 'No such meeting, or this person has not asked to join (`not_found`).'
+                    content:
+                        application/json:
+                            schema:
+                                '$ref': '#/components/schemas/Error'
+                '409':
+                    description: 'The meeting has ended or was cancelled (`meeting_over`).'
+                    content:
+                        application/json:
+                            schema:
+                                '$ref': '#/components/schemas/Error'
+    '/api/v1/meetings/{meeting}/participants/{identity}/mute':
+        parameters:
+            - '$ref': '#/components/parameters/MeetingId'
+            - '$ref': '#/components/parameters/Identity'
+        post:
+            tags: [Meetings]
+            operationId: muteMeetingParticipant
+            summary: "Mute someone's microphone"
+            description: They may unmute themselves.
+            responses:
+                '200':
+                    description: Done.
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data:
+                                        type: object
+                                        required: [identity, muted_tracks]
+                                        properties:
+                                            identity:
+                                                '$ref': '#/components/schemas/Identity'
+                                            muted_tracks:
+                                                type: integer
+                '401':
+                    '$ref': '#/components/responses/Unauthenticated'
+                '403':
+                    description: 'Meetings are switched off for the project (`service_disabled`).'
+                    content:
+                        application/json:
+                            schema:
+                                '$ref': '#/components/schemas/Error'
+                '404':
+                    description: 'No such meeting, or the person is not in it (`not_in_room`).'
+                    content:
+                        application/json:
+                            schema:
+                                '$ref': '#/components/schemas/Error'
+                '409':
+                    description: 'The meeting has ended or was cancelled (`meeting_over`).'
+                    content:
+                        application/json:
+                            schema:
+                                '$ref': '#/components/schemas/Error'
+                '503':
+                    '$ref': '#/components/responses/MediaUnavailable'
+
 webhooks:
     room_started:
         post:
@@ -1088,6 +2797,7 @@ webhooks:
         post:
             summary: A room finished (everyone left, or it was closed)
             operationId: webhookRoomFinished
+            description: "`close_reason` says why: `max_duration` when PiShift closed it for running past the project's longest room, otherwise LiveKit's reason (e.g. `departure_timeout`, `api_request`)."
             parameters:
                 - $ref: '#/components/parameters/SignatureHeader'
                 - $ref: '#/components/parameters/EventHeader'
@@ -1106,6 +2816,7 @@ webhooks:
                                 name: class-17
                                 sid: RM_xyz
                             room_end_reason: departure_timeout
+                            close_reason: departure_timeout
             responses:
                 '2XX':
                     description: Received.
@@ -1336,6 +3047,7 @@ webhooks:
                                     type: 'pishift.call'
                                     event: 'ringing'
                                     call_id: '01kc4m8yq5r2t7v9w3x6z8a1b0'
+                                    call_uuid: '019b0944-7ae5-c0b4-7da7-83e9be850560'
                                     seq: '1'
                                     caller: 'user-17'
                                     caller_name: 'Amina'
@@ -1347,6 +3059,7 @@ webhooks:
                                         type: 'pishift.call'
                                         event: 'ringing'
                                         call_id: '01kc4m8yq5r2t7v9w3x6z8a1b0'
+                                        call_uuid: '019b0944-7ae5-c0b4-7da7-83e9be850560'
                                         seq: '1'
                                         caller: 'user-17'
                                         caller_name: 'Amina'
@@ -1366,6 +3079,7 @@ webhooks:
                                             type: 'pishift.call'
                                             event: 'ringing'
                                             call_id: '01kc4m8yq5r2t7v9w3x6z8a1b0'
+                                            call_uuid: '019b0944-7ae5-c0b4-7da7-83e9be850560'
                                             seq: '1'
                                             caller: 'user-17'
                                             caller_name: 'Amina'
@@ -1435,6 +3149,7 @@ webhooks:
                                     type: 'pishift.call'
                                     event: 'accepted'
                                     call_id: '01kc4m8yq5r2t7v9w3x6z8a1b0'
+                                    call_uuid: '019b0944-7ae5-c0b4-7da7-83e9be850560'
                                     seq: '2'
                                     caller: 'user-17'
                                     caller_name: 'Amina'
@@ -1446,6 +3161,7 @@ webhooks:
                                         type: 'pishift.call'
                                         event: 'accepted'
                                         call_id: '01kc4m8yq5r2t7v9w3x6z8a1b0'
+                                        call_uuid: '019b0944-7ae5-c0b4-7da7-83e9be850560'
                                         seq: '2'
                                         caller: 'user-17'
                                         caller_name: 'Amina'
@@ -1466,6 +3182,7 @@ webhooks:
                                             type: 'pishift.call'
                                             event: 'accepted'
                                             call_id: '01kc4m8yq5r2t7v9w3x6z8a1b0'
+                                            call_uuid: '019b0944-7ae5-c0b4-7da7-83e9be850560'
                                             seq: '2'
                                             caller: 'user-17'
                                             caller_name: 'Amina'
@@ -1647,6 +3364,7 @@ webhooks:
                                     type: 'pishift.call'
                                     event: 'missed'
                                     call_id: '01kc4m8yq5r2t7v9w3x6z8a1b0'
+                                    call_uuid: '019b0944-7ae5-c0b4-7da7-83e9be850560'
                                     seq: '2'
                                     caller: 'user-17'
                                     caller_name: 'Amina'
@@ -1658,6 +3376,7 @@ webhooks:
                                         type: 'pishift.call'
                                         event: 'missed'
                                         call_id: '01kc4m8yq5r2t7v9w3x6z8a1b0'
+                                        call_uuid: '019b0944-7ae5-c0b4-7da7-83e9be850560'
                                         seq: '2'
                                         caller: 'user-17'
                                         caller_name: 'Amina'
@@ -1678,6 +3397,7 @@ webhooks:
                                             type: 'pishift.call'
                                             event: 'missed'
                                             call_id: '01kc4m8yq5r2t7v9w3x6z8a1b0'
+                                            call_uuid: '019b0944-7ae5-c0b4-7da7-83e9be850560'
                                             seq: '2'
                                             caller: 'user-17'
                                             caller_name: 'Amina'
@@ -1747,6 +3467,7 @@ webhooks:
                                     type: 'pishift.call'
                                     event: 'cancelled'
                                     call_id: '01kc4m8yq5r2t7v9w3x6z8a1b0'
+                                    call_uuid: '019b0944-7ae5-c0b4-7da7-83e9be850560'
                                     seq: '2'
                                     caller: 'user-17'
                                     caller_name: 'Amina'
@@ -1758,6 +3479,7 @@ webhooks:
                                         type: 'pishift.call'
                                         event: 'cancelled'
                                         call_id: '01kc4m8yq5r2t7v9w3x6z8a1b0'
+                                        call_uuid: '019b0944-7ae5-c0b4-7da7-83e9be850560'
                                         seq: '2'
                                         caller: 'user-17'
                                         caller_name: 'Amina'
@@ -1778,6 +3500,7 @@ webhooks:
                                             type: 'pishift.call'
                                             event: 'cancelled'
                                             call_id: '01kc4m8yq5r2t7v9w3x6z8a1b0'
+                                            call_uuid: '019b0944-7ae5-c0b4-7da7-83e9be850560'
                                             seq: '2'
                                             caller: 'user-17'
                                             caller_name: 'Amina'
@@ -1899,6 +3622,435 @@ webhooks:
             responses:
                 '2XX':
                     description: Received. Anything else is retried every few seconds until the deadline.
+    audio_room.opened:
+        post:
+            summary: 'An audio room opened'
+            operationId: webhookAudioRoomOpened
+            description: 'Its host connected for the first time.'
+            parameters:
+                - $ref: '#/components/parameters/SignatureHeader'
+                - $ref: '#/components/parameters/EventHeader'
+                - $ref: '#/components/parameters/DeliveryHeader'
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/AudioRoomWebhookEvent'
+                        example:
+                            id: 'audio_room_01kc4q2m8n3p5r7t9v1w3x5z7a_opened'
+                            event: 'audio_room.opened'
+                            created_at: '2026-12-20T18:00:15.200Z'
+                            project: 'acme'
+                            audio_room:
+                                id: '01kc4q2m8n3p5r7t9v1w3x5z7a'
+                                room: 'audio_01kc4q2m8n3p5r7t9v1w3x5z7a'
+                                state: 'open'
+                                close_reason: null
+                                host:
+                                    identity: 'teacher-3'
+                                    name: 'Amina'
+                                title: 'Friday circle'
+                                metadata: null
+                                chat: true
+                                seats: 6
+                                locked_seats: []
+                                speakers: 1
+                                listeners: 0
+                                peak_speakers: 1
+                                peak_listeners: 0
+                                duration_seconds: 0
+                                created_at: '2026-12-20T18:00:00+00:00'
+                                opened_at: '2026-12-20T18:00:15+00:00'
+                                closed_at: null
+            responses:
+                '2XX':
+                    description: Received. Anything else is retried with backoff.
+    audio_room.closed:
+        post:
+            summary: 'An audio room closed'
+            operationId: webhookAudioRoomClosed
+            description: '`audio_room.close_reason` is `closed` (through the API), `room_closed` (everyone left and the room closed) or `host_never_joined`. Carries the duration and the peak speakers and listeners.'
+            parameters:
+                - $ref: '#/components/parameters/SignatureHeader'
+                - $ref: '#/components/parameters/EventHeader'
+                - $ref: '#/components/parameters/DeliveryHeader'
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/AudioRoomWebhookEvent'
+                        example:
+                            id: 'audio_room_01kc4q2m8n3p5r7t9v1w3x5z7a_closed'
+                            event: 'audio_room.closed'
+                            created_at: '2026-12-20T18:00:15.200Z'
+                            project: 'acme'
+                            audio_room:
+                                id: '01kc4q2m8n3p5r7t9v1w3x5z7a'
+                                room: 'audio_01kc4q2m8n3p5r7t9v1w3x5z7a'
+                                state: 'closed'
+                                close_reason: 'closed'
+                                host:
+                                    identity: 'teacher-3'
+                                    name: 'Amina'
+                                title: 'Friday circle'
+                                metadata: null
+                                chat: true
+                                seats: 6
+                                locked_seats: []
+                                speakers: 0
+                                listeners: 0
+                                peak_speakers: 5
+                                peak_listeners: 140
+                                duration_seconds: 2710
+                                created_at: '2026-12-20T18:00:00+00:00'
+                                opened_at: '2026-12-20T18:00:15+00:00'
+                                closed_at: '2026-12-20T18:45:25+00:00'
+            responses:
+                '2XX':
+                    description: Received. Anything else is retried with backoff.
+    recording.started:
+        post:
+            summary: 'A recording started'
+            operationId: webhookRecordingStarted
+            description: 'The recorder joined the room; the recording is `recording`.'
+            parameters:
+                - $ref: '#/components/parameters/SignatureHeader'
+                - $ref: '#/components/parameters/EventHeader'
+                - $ref: '#/components/parameters/DeliveryHeader'
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/RecordingWebhookEvent'
+                        example:
+                            id: 'recording_01kc4q2w8e5r7t9y1u3i5o7p9a_started'
+                            event: 'recording.started'
+                            created_at: '2026-12-20T18:00:04.120Z'
+                            project: 'acme'
+                            recording:
+                                id: '01kc4q2w8e5r7t9y1u3i5o7p9a'
+                                room: 'class-17'
+                                status: 'recording'
+                                layout: 'speaker'
+                                resolution: '720p'
+                                file:
+                                    path: 'classes/class-17/2026-12-20T180000-01kc4q2w8e5r7t9y1u3i5o7p9a.mp4'
+                                    location: null
+                                    size_bytes: null
+                                duration_seconds: null
+                                error: null
+                                created_at: '2026-12-20T18:00:00+00:00'
+                                started_at: '2026-12-20T18:00:04+00:00'
+                                ended_at: null
+            responses:
+                '2XX':
+                    description: Received. Anything else is retried with backoff.
+    recording.ended:
+        post:
+            summary: 'A recording ended'
+            operationId: webhookRecordingEnded
+            description: '`recording.status` is `complete` with `file.location` (where the file is in your bucket), or `failed` with `error`.'
+            parameters:
+                - $ref: '#/components/parameters/SignatureHeader'
+                - $ref: '#/components/parameters/EventHeader'
+                - $ref: '#/components/parameters/DeliveryHeader'
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/RecordingWebhookEvent'
+                        example:
+                            id: 'recording_01kc4q2w8e5r7t9y1u3i5o7p9a_ended'
+                            event: 'recording.ended'
+                            created_at: '2026-12-20T19:00:07.120Z'
+                            project: 'acme'
+                            recording:
+                                id: '01kc4q2w8e5r7t9y1u3i5o7p9a'
+                                room: 'class-17'
+                                status: 'complete'
+                                layout: 'speaker'
+                                resolution: '720p'
+                                file:
+                                    path: 'classes/class-17/2026-12-20T180000-01kc4q2w8e5r7t9y1u3i5o7p9a.mp4'
+                                    location: 'https://my-recordings.s3.eu-central-2.wasabisys.com/classes/class-17/2026-12-20T180000-01kc4q2w8e5r7t9y1u3i5o7p9a.mp4'
+                                    size_bytes: 734003200
+                                duration_seconds: 3600
+                                error: null
+                                created_at: '2026-12-20T18:00:00+00:00'
+                                started_at: '2026-12-20T18:00:04+00:00'
+                                ended_at: '2026-12-20T19:00:06+00:00'
+            responses:
+                '2XX':
+                    description: Received. Anything else is retried with backoff.
+    live.started:
+        post:
+            summary: 'A live went on air'
+            operationId: webhookLiveStarted
+            description: 'Its host connected for the first time.'
+            parameters:
+                - $ref: '#/components/parameters/SignatureHeader'
+                - $ref: '#/components/parameters/EventHeader'
+                - $ref: '#/components/parameters/DeliveryHeader'
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/LiveWebhookEvent'
+                        example:
+                            id: 'live_01kc4m8yq5r2t7v9w3x6z8a1b0_started'
+                            event: 'live.started'
+                            created_at: '2026-12-20T18:12:34.120Z'
+                            project: 'acme'
+                            live:
+                                id: '01kc4m8yq5r2t7v9w3x6z8a1b0'
+                                room: 'live_01kc4m8yq5r2t7v9w3x6z8a1b0'
+                                state: 'live'
+                                end_reason: null
+                                host:
+                                    identity: 'teacher-3'
+                                    name: 'Amina'
+                                title: 'Maths revision'
+                                metadata: null
+                                chat: true
+                                viewers: 0
+                                peak_viewers: 0
+                                total_viewers: 0
+                                duration_seconds: 0
+                                created_at: '2026-12-20T18:00:00+00:00'
+                                started_at: '2026-12-20T18:00:20+00:00'
+                                ended_at: null
+            responses:
+                '2XX':
+                    description: Received. Anything else is retried with backoff.
+    live.ended:
+        post:
+            summary: 'A live ended'
+            operationId: webhookLiveEnded
+            description: '`live.end_reason` is `ended` (through the API), `room_closed` (everyone left and the room closed) or `host_never_joined`. Carries the duration and viewer counts.'
+            parameters:
+                - $ref: '#/components/parameters/SignatureHeader'
+                - $ref: '#/components/parameters/EventHeader'
+                - $ref: '#/components/parameters/DeliveryHeader'
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/LiveWebhookEvent'
+                        example:
+                            id: 'live_01kc4m8yq5r2t7v9w3x6z8a1b0_ended'
+                            event: 'live.ended'
+                            created_at: '2026-12-20T18:12:34.120Z'
+                            project: 'acme'
+                            live:
+                                id: '01kc4m8yq5r2t7v9w3x6z8a1b0'
+                                room: 'live_01kc4m8yq5r2t7v9w3x6z8a1b0'
+                                state: 'ended'
+                                end_reason: 'ended'
+                                host:
+                                    identity: 'teacher-3'
+                                    name: 'Amina'
+                                title: 'Maths revision'
+                                metadata: null
+                                chat: true
+                                viewers: 0
+                                peak_viewers: 214
+                                total_viewers: 380
+                                duration_seconds: 754
+                                created_at: '2026-12-20T18:00:00+00:00'
+                                started_at: '2026-12-20T18:00:20+00:00'
+                                ended_at: '2026-12-20T18:12:54+00:00'
+            responses:
+                '2XX':
+                    description: Received. Anything else is retried with backoff.
+    stage.hand_raised:
+        post:
+            summary: 'Someone raised their hand'
+            operationId: webhookStageHandRaised
+            description: '`identity` asks to come on stage. `by` is who did it.'
+            parameters:
+                - $ref: '#/components/parameters/SignatureHeader'
+                - $ref: '#/components/parameters/EventHeader'
+                - $ref: '#/components/parameters/DeliveryHeader'
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/StageWebhookEvent'
+                        example:
+                            id: 'stage_01kc4m8yq5r2t7v9w3x6z8a1b0'
+                            event: 'stage.hand_raised'
+                            created_at: '2026-12-20T10:00:00.120Z'
+                            project: 'acme'
+                            room: 'live-1'
+                            identity: 'amina-7'
+                            seat: null
+                            by: 'amina-7'
+                            reason: null
+            responses:
+                '2XX':
+                    description: Received. Anything else is retried with backoff.
+    stage.hand_lowered:
+        post:
+            summary: 'A hand went down'
+            operationId: webhookStageHandLowered
+            description: '`reason` is `lowered`, or `disconnected` when they left the room. Coming on stage lowers the hand without this event.'
+            parameters:
+                - $ref: '#/components/parameters/SignatureHeader'
+                - $ref: '#/components/parameters/EventHeader'
+                - $ref: '#/components/parameters/DeliveryHeader'
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/StageWebhookEvent'
+                        example:
+                            id: 'stage_01kc4m8yq5r2t7v9w3x6z8a1b0'
+                            event: 'stage.hand_lowered'
+                            created_at: '2026-12-20T10:00:00.120Z'
+                            project: 'acme'
+                            room: 'live-1'
+                            identity: 'amina-7'
+                            seat: null
+                            by: 'app'
+                            reason: 'lowered'
+            responses:
+                '2XX':
+                    description: Received. Anything else is retried with backoff.
+    stage.invited:
+        post:
+            summary: 'Someone was invited to the stage'
+            operationId: webhookStageInvited
+            description: 'Their app should ask them; they answer with accept or refuse. `seat` is kept for them.'
+            parameters:
+                - $ref: '#/components/parameters/SignatureHeader'
+                - $ref: '#/components/parameters/EventHeader'
+                - $ref: '#/components/parameters/DeliveryHeader'
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/StageWebhookEvent'
+                        example:
+                            id: 'stage_01kc4m8yq5r2t7v9w3x6z8a1b0'
+                            event: 'stage.invited'
+                            created_at: '2026-12-20T10:00:00.120Z'
+                            project: 'acme'
+                            room: 'live-1'
+                            identity: 'amina-7'
+                            seat: 2
+                            by: 'app'
+                            reason: null
+            responses:
+                '2XX':
+                    description: Received. Anything else is retried with backoff.
+    stage.invite_refused:
+        post:
+            summary: 'An invitation was refused'
+            operationId: webhookStageInviteRefused
+            description: 'Their seat is free again.'
+            parameters:
+                - $ref: '#/components/parameters/SignatureHeader'
+                - $ref: '#/components/parameters/EventHeader'
+                - $ref: '#/components/parameters/DeliveryHeader'
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/StageWebhookEvent'
+                        example:
+                            id: 'stage_01kc4m8yq5r2t7v9w3x6z8a1b0'
+                            event: 'stage.invite_refused'
+                            created_at: '2026-12-20T10:00:00.120Z'
+                            project: 'acme'
+                            room: 'live-1'
+                            identity: 'amina-7'
+                            seat: 2
+                            by: 'amina-7'
+                            reason: null
+            responses:
+                '2XX':
+                    description: Received. Anything else is retried with backoff.
+    stage.invite_cancelled:
+        post:
+            summary: 'An invitation was taken back'
+            operationId: webhookStageInviteCancelled
+            description: '`reason` is `cancelled` (the app sent them back before they answered) or `disconnected`.'
+            parameters:
+                - $ref: '#/components/parameters/SignatureHeader'
+                - $ref: '#/components/parameters/EventHeader'
+                - $ref: '#/components/parameters/DeliveryHeader'
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/StageWebhookEvent'
+                        example:
+                            id: 'stage_01kc4m8yq5r2t7v9w3x6z8a1b0'
+                            event: 'stage.invite_cancelled'
+                            created_at: '2026-12-20T10:00:00.120Z'
+                            project: 'acme'
+                            room: 'live-1'
+                            identity: 'amina-7'
+                            seat: 2
+                            by: 'app'
+                            reason: 'cancelled'
+            responses:
+                '2XX':
+                    description: Received. Anything else is retried with backoff.
+    stage.joined:
+        post:
+            summary: 'Someone came on stage'
+            operationId: webhookStageJoined
+            description: '`by` is `app` when the backend brought them up, or their identity when they accepted an invitation. `reason` is `moved` when someone already up changed seats.'
+            parameters:
+                - $ref: '#/components/parameters/SignatureHeader'
+                - $ref: '#/components/parameters/EventHeader'
+                - $ref: '#/components/parameters/DeliveryHeader'
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/StageWebhookEvent'
+                        example:
+                            id: 'stage_01kc4m8yq5r2t7v9w3x6z8a1b0'
+                            event: 'stage.joined'
+                            created_at: '2026-12-20T10:00:00.120Z'
+                            project: 'acme'
+                            room: 'live-1'
+                            identity: 'amina-7'
+                            seat: 2
+                            by: 'amina-7'
+                            reason: null
+            responses:
+                '2XX':
+                    description: Received. Anything else is retried with backoff.
+    stage.left:
+        post:
+            summary: 'Someone left the stage'
+            operationId: webhookStageLeft
+            description: '`reason` is `sent_back`, `left_stage` (they stepped down) or `disconnected`.'
+            parameters:
+                - $ref: '#/components/parameters/SignatureHeader'
+                - $ref: '#/components/parameters/EventHeader'
+                - $ref: '#/components/parameters/DeliveryHeader'
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/StageWebhookEvent'
+                        example:
+                            id: 'stage_01kc4m8yq5r2t7v9w3x6z8a1b0'
+                            event: 'stage.left'
+                            created_at: '2026-12-20T10:00:00.120Z'
+                            project: 'acme'
+                            room: 'live-1'
+                            identity: 'amina-7'
+                            seat: 2
+                            by: 'app'
+                            reason: 'sent_back'
+            responses:
+                '2XX':
+                    description: Received. Anything else is retried with backoff.
     ping:
         post:
             summary: A test event sent from the console
@@ -1921,6 +4073,249 @@ webhooks:
                 '2XX':
                     description: Received.
 
+    meeting.started:
+        post:
+            summary: A meeting started
+            operationId: webhookMeetingStarted
+            description: 'The first person (not waiting in the lobby) connected.'
+            parameters:
+                - '$ref': '#/components/parameters/SignatureHeader'
+                - '$ref': '#/components/parameters/EventHeader'
+                - '$ref': '#/components/parameters/DeliveryHeader'
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            '$ref': '#/components/schemas/MeetingWebhookEvent'
+                        example:
+                            id: meeting_01kc7m3q9x2v4b6n8p0r2t4w6y_started
+                            event: meeting.started
+                            created_at: '2026-12-20T09:59:30.120Z'
+                            project: acme
+                            meeting:
+                                id: '01kc7m3q9x2v4b6n8p0r2t4w6y'
+                                room: meeting_01kc7m3q9x2v4b6n8p0r2t4w6y
+                                title: 'Tajweed, lesson 4'
+                                state: live
+                                end_reason: null
+                                host:
+                                    identity: teacher-1
+                                    name: Ustadh Ali
+                                starts_at: '2026-12-20T10:00:00+00:00'
+                                duration_minutes: 45
+                                join_opens_at: '2026-12-20T09:45:00+00:00'
+                                join_closes_at: '2026-12-20T11:45:00+00:00'
+                                has_passcode: true
+                                lobby: true
+                                screen_share: everyone
+                                metadata: null
+                                participants: 1
+                                peak_participants: 1
+                                duration_seconds: 0
+                                created_at: '2026-12-18T08:00:00+00:00'
+                                started_at: '2026-12-20T09:58:12+00:00'
+                                ended_at: null
+            responses:
+                '2XX':
+                    description: Received. Anything else is retried with backoff.
+    meeting.ended:
+        post:
+            summary: A meeting ended
+            operationId: webhookMeetingEnded
+            description: '`meeting.end_reason` is `ended` (through the API), `room_closed` (everyone left), `time_up` or `nobody_came` (its time passed). Carries the duration and the peak number of people.'
+            parameters:
+                - '$ref': '#/components/parameters/SignatureHeader'
+                - '$ref': '#/components/parameters/EventHeader'
+                - '$ref': '#/components/parameters/DeliveryHeader'
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            '$ref': '#/components/schemas/MeetingWebhookEvent'
+                        example:
+                            id: meeting_01kc7m3q9x2v4b6n8p0r2t4w6y_ended
+                            event: meeting.ended
+                            created_at: '2026-12-20T09:59:30.120Z'
+                            project: acme
+                            meeting:
+                                id: '01kc7m3q9x2v4b6n8p0r2t4w6y'
+                                room: meeting_01kc7m3q9x2v4b6n8p0r2t4w6y
+                                title: 'Tajweed, lesson 4'
+                                state: ended
+                                end_reason: ended
+                                host:
+                                    identity: teacher-1
+                                    name: Ustadh Ali
+                                starts_at: '2026-12-20T10:00:00+00:00'
+                                duration_minutes: 45
+                                join_opens_at: '2026-12-20T09:45:00+00:00'
+                                join_closes_at: '2026-12-20T11:45:00+00:00'
+                                has_passcode: true
+                                lobby: true
+                                screen_share: everyone
+                                metadata: null
+                                participants: 0
+                                peak_participants: 18
+                                duration_seconds: 2808
+                                created_at: '2026-12-18T08:00:00+00:00'
+                                started_at: '2026-12-20T09:58:12+00:00'
+                                ended_at: '2026-12-20T10:45:00+00:00'
+            responses:
+                '2XX':
+                    description: Received. Anything else is retried with backoff.
+    meeting.participant_waiting:
+        post:
+            summary: Someone is waiting in the lobby
+            operationId: webhookMeetingParticipantWaiting
+            description: They connected and wait for the host to admit or deny them.
+            parameters:
+                - '$ref': '#/components/parameters/SignatureHeader'
+                - '$ref': '#/components/parameters/EventHeader'
+                - '$ref': '#/components/parameters/DeliveryHeader'
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            '$ref': '#/components/schemas/MeetingWebhookEvent'
+                        example:
+                            id: meeting_01kc7m3q9x2v4b6n8p0r2t4w6y_participant_waiting_7_1797760770
+                            event: meeting.participant_waiting
+                            created_at: '2026-12-20T09:59:30.120Z'
+                            project: acme
+                            meeting:
+                                id: '01kc7m3q9x2v4b6n8p0r2t4w6y'
+                                room: meeting_01kc7m3q9x2v4b6n8p0r2t4w6y
+                                title: 'Tajweed, lesson 4'
+                                state: live
+                                end_reason: null
+                                host:
+                                    identity: teacher-1
+                                    name: Ustadh Ali
+                                starts_at: '2026-12-20T10:00:00+00:00'
+                                duration_minutes: 45
+                                join_opens_at: '2026-12-20T09:45:00+00:00'
+                                join_closes_at: '2026-12-20T11:45:00+00:00'
+                                has_passcode: true
+                                lobby: true
+                                screen_share: everyone
+                                metadata: null
+                                participants: 1
+                                peak_participants: 1
+                                duration_seconds: 0
+                                created_at: '2026-12-18T08:00:00+00:00'
+                                started_at: '2026-12-20T09:58:12+00:00'
+                                ended_at: null
+                            participant:
+                                identity: student-42
+                                name: Aicha
+                                status: waiting
+                                asked_at: '2026-12-20T09:59:30+00:00'
+                                decided_at: null
+            responses:
+                '2XX':
+                    description: Received. Anything else is retried with backoff.
+    meeting.participant_admitted:
+        post:
+            summary: Someone was admitted
+            operationId: webhookMeetingParticipantAdmitted
+            description: The host let them in.
+            parameters:
+                - '$ref': '#/components/parameters/SignatureHeader'
+                - '$ref': '#/components/parameters/EventHeader'
+                - '$ref': '#/components/parameters/DeliveryHeader'
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            '$ref': '#/components/schemas/MeetingWebhookEvent'
+                        example:
+                            id: meeting_01kc7m3q9x2v4b6n8p0r2t4w6y_participant_admitted_7_1797760770
+                            event: meeting.participant_admitted
+                            created_at: '2026-12-20T09:59:30.120Z'
+                            project: acme
+                            meeting:
+                                id: '01kc7m3q9x2v4b6n8p0r2t4w6y'
+                                room: meeting_01kc7m3q9x2v4b6n8p0r2t4w6y
+                                title: 'Tajweed, lesson 4'
+                                state: live
+                                end_reason: null
+                                host:
+                                    identity: teacher-1
+                                    name: Ustadh Ali
+                                starts_at: '2026-12-20T10:00:00+00:00'
+                                duration_minutes: 45
+                                join_opens_at: '2026-12-20T09:45:00+00:00'
+                                join_closes_at: '2026-12-20T11:45:00+00:00'
+                                has_passcode: true
+                                lobby: true
+                                screen_share: everyone
+                                metadata: null
+                                participants: 1
+                                peak_participants: 1
+                                duration_seconds: 0
+                                created_at: '2026-12-18T08:00:00+00:00'
+                                started_at: '2026-12-20T09:58:12+00:00'
+                                ended_at: null
+                            participant:
+                                identity: student-42
+                                name: Aicha
+                                status: admitted
+                                asked_at: '2026-12-20T09:59:30+00:00'
+                                decided_at: '2026-12-20T10:00:05+00:00'
+            responses:
+                '2XX':
+                    description: Received. Anything else is retried with backoff.
+    meeting.participant_denied:
+        post:
+            summary: Someone was turned away
+            operationId: webhookMeetingParticipantDenied
+            description: 'The host denied them; they cannot join this meeting.'
+            parameters:
+                - '$ref': '#/components/parameters/SignatureHeader'
+                - '$ref': '#/components/parameters/EventHeader'
+                - '$ref': '#/components/parameters/DeliveryHeader'
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            '$ref': '#/components/schemas/MeetingWebhookEvent'
+                        example:
+                            id: meeting_01kc7m3q9x2v4b6n8p0r2t4w6y_participant_denied_7_1797760770
+                            event: meeting.participant_denied
+                            created_at: '2026-12-20T09:59:30.120Z'
+                            project: acme
+                            meeting:
+                                id: '01kc7m3q9x2v4b6n8p0r2t4w6y'
+                                room: meeting_01kc7m3q9x2v4b6n8p0r2t4w6y
+                                title: 'Tajweed, lesson 4'
+                                state: live
+                                end_reason: null
+                                host:
+                                    identity: teacher-1
+                                    name: Ustadh Ali
+                                starts_at: '2026-12-20T10:00:00+00:00'
+                                duration_minutes: 45
+                                join_opens_at: '2026-12-20T09:45:00+00:00'
+                                join_closes_at: '2026-12-20T11:45:00+00:00'
+                                has_passcode: true
+                                lobby: true
+                                screen_share: everyone
+                                metadata: null
+                                participants: 1
+                                peak_participants: 1
+                                duration_seconds: 0
+                                created_at: '2026-12-18T08:00:00+00:00'
+                                started_at: '2026-12-20T09:58:12+00:00'
+                                ended_at: null
+                            participant:
+                                identity: student-42
+                                name: Aicha
+                                status: denied
+                                asked_at: '2026-12-20T09:59:30+00:00'
+                                decided_at: '2026-12-20T10:00:05+00:00'
+            responses:
+                '2XX':
+                    description: Received. Anything else is retried with backoff.
 components:
     securitySchemes:
         apiKey:
@@ -1942,6 +4337,40 @@ components:
             schema:
                 type: string
                 pattern: '^[0-9A-Za-z]{26}$'
+        AudioRoomId:
+            name: audioRoom
+            in: path
+            required: true
+            schema:
+                type: string
+                pattern: '^[0-9A-Za-z]{26}$'
+        MeetingId:
+            name: meeting
+            in: path
+            required: true
+            schema:
+                type: string
+                pattern: '^[0-9A-Za-z]{26}$'
+        RecordingId:
+            name: recording
+            in: path
+            required: true
+            schema:
+                type: string
+                pattern: '^[0-9A-Za-z]{26}$'
+        RecordingStatus:
+            name: status
+            in: query
+            schema:
+                type: string
+                enum: [starting, recording, stopping, complete, failed]
+        LiveId:
+            name: live
+            in: path
+            required: true
+            schema:
+                type: string
+                pattern: '^[0-9A-Za-z]{26}$'
         Room:
             name: room
             in: path
@@ -1954,6 +4383,14 @@ components:
             required: true
             schema:
                 $ref: '#/components/schemas/Identity'
+        Seat:
+            name: seat
+            in: path
+            required: true
+            schema:
+                type: integer
+                minimum: 1
+                maximum: 50
         Page:
             name: page
             in: query
@@ -2050,6 +4487,54 @@ components:
                         error:
                             code: invalid_transition
                             message: "You can't accept this call: it is already cancelled."
+        StageResponse:
+            description: The stage as it is now.
+            content:
+                application/json:
+                    schema:
+                        type: object
+                        required: [data]
+                        properties:
+                            data:
+                                $ref: '#/components/schemas/Stage'
+        StageMemberResponse:
+            description: This person's place on the stage now.
+            content:
+                application/json:
+                    schema:
+                        type: object
+                        required: [data]
+                        properties:
+                            data:
+                                $ref: '#/components/schemas/StageMember'
+        StageConflict:
+            description: |
+                The stage can't do that now: `already_on_stage`, `not_on_stage`, `no_invitation`,
+                `seat_taken`, `seat_locked` or `stage_full`.
+            content:
+                application/json:
+                    schema:
+                        $ref: '#/components/schemas/Error'
+                    example:
+                        error:
+                            code: seat_taken
+                            message: Seat 2 is taken.
+        NotInRoom:
+            description: The person isn't connected to the room (`not_in_room`).
+            content:
+                application/json:
+                    schema:
+                        $ref: '#/components/schemas/Error'
+                    example:
+                        error:
+                            code: not_in_room
+                            message: amina-7 is not in the room.
+        InvalidParticipantToken:
+            description: Missing or invalid participant token (`invalid_token`), or an inactive project (`project_inactive`, 403).
+            content:
+                application/json:
+                    schema:
+                        $ref: '#/components/schemas/Error'
         Unauthenticated:
             description: Missing, revoked or unknown API key, or an inactive project (`unauthenticated`).
             content:
@@ -2060,6 +4545,30 @@ components:
                         error:
                             code: unauthenticated
                             message: A valid API key is required.
+        OneRecording:
+            description: The recording.
+            content:
+                application/json:
+                    schema:
+                        type: object
+                        required: [data]
+                        properties:
+                            data:
+                                $ref: '#/components/schemas/Recording'
+        RecordingList:
+            description: Recordings, newest first.
+            content:
+                application/json:
+                    schema:
+                        type: object
+                        required: [data, meta]
+                        properties:
+                            data:
+                                type: array
+                                items:
+                                    $ref: '#/components/schemas/Recording'
+                            meta:
+                                $ref: '#/components/schemas/PageMeta'
         NotFound:
             description: Not found, or not this project's (`not_found`).
             content:
@@ -2091,6 +4600,573 @@ components:
                         $ref: '#/components/schemas/Error'
 
     schemas:
+        AudioRoom:
+            type: object
+            required:
+                [
+                    id,
+                    room,
+                    state,
+                    close_reason,
+                    host,
+                    title,
+                    metadata,
+                    chat,
+                    seats,
+                    locked_seats,
+                    speakers,
+                    listeners,
+                    peak_speakers,
+                    peak_listeners,
+                    duration_seconds,
+                    created_at,
+                    opened_at,
+                    closed_at,
+                ]
+            properties:
+                id:
+                    type: string
+                room:
+                    type: string
+                    description: The room's name, for the stage API (hands, seats, speakers) and the rooms API.
+                state:
+                    type: string
+                    enum: [waiting, open, closed]
+                close_reason:
+                    type: [string, 'null']
+                    enum: [closed, room_closed, host_never_joined, null]
+                host:
+                    type: object
+                    required: [identity, name]
+                    properties:
+                        identity:
+                            $ref: '#/components/schemas/Identity'
+                        name:
+                            type: [string, 'null']
+                title:
+                    type: [string, 'null']
+                metadata:
+                    type: [object, 'null']
+                chat:
+                    type: boolean
+                seats:
+                    type: [integer, 'null']
+                    description: Seats for speakers besides the host (from the room's stage; null once closed).
+                locked_seats:
+                    type: array
+                    items:
+                        type: integer
+                speakers:
+                    type: integer
+                    description: Connected now and speaking (the host and whoever is on stage).
+                listeners:
+                    type: integer
+                peak_speakers:
+                    type: integer
+                peak_listeners:
+                    type: integer
+                duration_seconds:
+                    type: [integer, 'null']
+                    description: Open time, from the host first connecting.
+                created_at:
+                    type: string
+                    format: date-time
+                opened_at:
+                    type: [string, 'null']
+                    format: date-time
+                closed_at:
+                    type: [string, 'null']
+                    format: date-time
+        AudioRoomJoin:
+            type: object
+            required: [token, url, room, identity, role, expires_at]
+            description: Connect to `url` with `token`.
+            properties:
+                token:
+                    type: string
+                url:
+                    type: string
+                room:
+                    type: string
+                identity:
+                    $ref: '#/components/schemas/Identity'
+                role:
+                    type: string
+                    enum: [host, listener]
+                expires_at:
+                    type: string
+                    format: date-time
+        AudioRoomWithJoin:
+            type: object
+            required: [data, join]
+            properties:
+                data:
+                    $ref: '#/components/schemas/AudioRoom'
+                join:
+                    oneOf:
+                        - $ref: '#/components/schemas/AudioRoomJoin'
+                        - type: 'null'
+        AudioRoomWebhookEvent:
+            type: object
+            required: [id, event, created_at, project, audio_room]
+            properties:
+                id:
+                    type: string
+                event:
+                    type: string
+                created_at:
+                    type: string
+                    format: date-time
+                project:
+                    type: string
+                audio_room:
+                    $ref: '#/components/schemas/AudioRoom'
+        Meeting:
+            type: object
+            required:
+                [
+                    id,
+                    room,
+                    title,
+                    state,
+                    end_reason,
+                    host,
+                    starts_at,
+                    duration_minutes,
+                    join_opens_at,
+                    join_closes_at,
+                    has_passcode,
+                    lobby,
+                    screen_share,
+                    metadata,
+                    participants,
+                    peak_participants,
+                    duration_seconds,
+                    created_at,
+                    started_at,
+                    ended_at,
+                ]
+            properties:
+                id:
+                    type: string
+                room:
+                    type: string
+                    description: "The meeting's room, `meeting_{id}`."
+                title:
+                    type: [string, 'null']
+                state:
+                    type: string
+                    enum: [scheduled, live, ended, cancelled]
+                end_reason:
+                    type: [string, 'null']
+                    enum:
+                        [
+                            ended,
+                            room_closed,
+                            time_up,
+                            nobody_came,
+                            cancelled,
+                            null,
+                        ]
+                host:
+                    type: object
+                    required: [identity, name]
+                    properties:
+                        identity:
+                            '$ref': '#/components/schemas/Identity'
+                        name:
+                            type: [string, 'null']
+                starts_at:
+                    type: string
+                    format: date-time
+                duration_minutes:
+                    type: integer
+                join_opens_at:
+                    type: string
+                    format: date-time
+                    description: People other than the host may join from here.
+                join_closes_at:
+                    type: string
+                    format: date-time
+                    description: 'Nobody may join after this; the meeting ends.'
+                has_passcode:
+                    type: boolean
+                lobby:
+                    type: boolean
+                screen_share:
+                    type: string
+                    enum: [everyone, host]
+                metadata:
+                    type: [object, 'null']
+                participants:
+                    type: integer
+                    description: 'Connected now, not counting the lobby.'
+                peak_participants:
+                    type: integer
+                duration_seconds:
+                    type: integer
+                created_at:
+                    type: string
+                    format: date-time
+                started_at:
+                    type: [string, 'null']
+                    format: date-time
+                ended_at:
+                    type: [string, 'null']
+                    format: date-time
+        MeetingParticipant:
+            type: object
+            required: [identity, name, status, asked_at, decided_at]
+            properties:
+                identity:
+                    '$ref': '#/components/schemas/Identity'
+                name:
+                    type: [string, 'null']
+                status:
+                    type: string
+                    enum: [waiting, admitted, denied, removed]
+                asked_at:
+                    type: string
+                    format: date-time
+                decided_at:
+                    type: [string, 'null']
+                    format: date-time
+        MeetingJoin:
+            type: object
+            required: [token, url, room, identity, role, expires_at]
+            description: 'Connect to `url` with `token`.'
+            properties:
+                token:
+                    type: string
+                url:
+                    type: string
+                room:
+                    type: string
+                identity:
+                    '$ref': '#/components/schemas/Identity'
+                role:
+                    type: string
+                    enum: [host, participant, waiting]
+                expires_at:
+                    type: string
+                    format: date-time
+        MeetingWithJoin:
+            type: object
+            required: [data, join]
+            properties:
+                data:
+                    '$ref': '#/components/schemas/Meeting'
+                join:
+                    '$ref': '#/components/schemas/MeetingJoin'
+        MeetingWebhookEvent:
+            type: object
+            required: [id, event, created_at, project, meeting]
+            properties:
+                id:
+                    type: string
+                event:
+                    type: string
+                created_at:
+                    type: string
+                    format: date-time
+                project:
+                    type: string
+                meeting:
+                    '$ref': '#/components/schemas/Meeting'
+                participant:
+                    '$ref': '#/components/schemas/MeetingParticipant'
+                    description: On participant events.
+        Live:
+            type: object
+            required:
+                [
+                    id,
+                    room,
+                    state,
+                    end_reason,
+                    host,
+                    title,
+                    metadata,
+                    chat,
+                    viewers,
+                    peak_viewers,
+                    total_viewers,
+                    duration_seconds,
+                    created_at,
+                    started_at,
+                    ended_at,
+                ]
+            properties:
+                id:
+                    type: string
+                room:
+                    type: string
+                    description: The live's room, for the stage API (co-hosts) and the rooms API.
+                state:
+                    type: string
+                    enum: [waiting, live, ended]
+                end_reason:
+                    type: [string, 'null']
+                    enum: [ended, room_closed, host_never_joined, null]
+                host:
+                    type: object
+                    required: [identity, name]
+                    properties:
+                        identity:
+                            $ref: '#/components/schemas/Identity'
+                        name:
+                            type: [string, 'null']
+                title:
+                    type: [string, 'null']
+                metadata:
+                    type: [object, 'null']
+                chat:
+                    type: boolean
+                viewers:
+                    type: integer
+                    description: Connected now, the host not counted.
+                peak_viewers:
+                    type: integer
+                total_viewers:
+                    type: integer
+                    description: Different people who watched.
+                duration_seconds:
+                    type: [integer, 'null']
+                    description: On air, from the host first connecting.
+                created_at:
+                    type: string
+                    format: date-time
+                started_at:
+                    type: [string, 'null']
+                    format: date-time
+                ended_at:
+                    type: [string, 'null']
+                    format: date-time
+        LiveJoin:
+            type: object
+            required: [token, url, room, identity, role, expires_at]
+            description: Connect to `url` with `token`.
+            properties:
+                token:
+                    type: string
+                url:
+                    type: string
+                room:
+                    type: string
+                identity:
+                    $ref: '#/components/schemas/Identity'
+                role:
+                    type: string
+                    enum: [host, viewer]
+                expires_at:
+                    type: string
+                    format: date-time
+        LiveWithJoin:
+            type: object
+            required: [data, join]
+            properties:
+                data:
+                    $ref: '#/components/schemas/Live'
+                join:
+                    oneOf:
+                        - $ref: '#/components/schemas/LiveJoin'
+                        - type: 'null'
+        Recording:
+            type: object
+            required:
+                [
+                    id,
+                    room,
+                    status,
+                    layout,
+                    resolution,
+                    file,
+                    duration_seconds,
+                    error,
+                    created_at,
+                    started_at,
+                    ended_at,
+                ]
+            properties:
+                id:
+                    type: string
+                room:
+                    $ref: '#/components/schemas/RoomName'
+                status:
+                    type: string
+                    enum: [starting, recording, stopping, complete, failed]
+                layout:
+                    type: string
+                    enum: [grid, speaker, single-speaker]
+                resolution:
+                    type: string
+                    enum: [720p, 1080p]
+                file:
+                    type: [object, 'null']
+                    required: [path, location, size_bytes]
+                    properties:
+                        path:
+                            type: string
+                            description: Path inside the bucket.
+                        location:
+                            type: [string, 'null']
+                            description: Where the recorder uploaded it, once complete.
+                        size_bytes:
+                            type: [integer, 'null']
+                duration_seconds:
+                    type: [integer, 'null']
+                error:
+                    type: [string, 'null']
+                created_at:
+                    type: string
+                    format: date-time
+                started_at:
+                    type: [string, 'null']
+                    format: date-time
+                ended_at:
+                    type: [string, 'null']
+                    format: date-time
+        RecordingWebhookEvent:
+            type: object
+            required: [id, event, created_at, project, recording]
+            properties:
+                id:
+                    type: string
+                event:
+                    type: string
+                    enum: [recording.started, recording.ended]
+                created_at:
+                    type: string
+                    format: date-time
+                project:
+                    type: string
+                recording:
+                    $ref: '#/components/schemas/Recording'
+        LiveWebhookEvent:
+            type: object
+            required: [id, event, created_at, project, live]
+            properties:
+                id:
+                    type: string
+                event:
+                    type: string
+                created_at:
+                    type: string
+                    format: date-time
+                project:
+                    type: string
+                live:
+                    $ref: '#/components/schemas/Live'
+        StageSource:
+            type: string
+            enum: [microphone, camera, screen_share]
+        StageMember:
+            type: object
+            required:
+                [
+                    identity,
+                    status,
+                    seat,
+                    hand_raised_at,
+                    invited_at,
+                    on_stage_at,
+                ]
+            properties:
+                identity:
+                    $ref: '#/components/schemas/Identity'
+                status:
+                    type: string
+                    enum: [audience, invited, on_stage]
+                seat:
+                    type: [integer, 'null']
+                hand_raised_at:
+                    type: [string, 'null']
+                    format: date-time
+                invited_at:
+                    type: [string, 'null']
+                    format: date-time
+                on_stage_at:
+                    type: [string, 'null']
+                    format: date-time
+            example:
+                identity: amina-7
+                status: on_stage
+                seat: 2
+                hand_raised_at: null
+                invited_at: null
+                on_stage_at: '2026-12-20T10:00:03.410Z'
+        Stage:
+            type: object
+            description: |
+                Clients see the same thing live in each participant's attributes: `stage`
+                (`invited`, `on_stage`, or absent), `seat` and `hand` (when the hand went up).
+                When the seats, locked seats or sources change, the room gets a data message on topic
+                `pishift.stage`: `{"type": "stage", "seats", "locked_seats", "sources"}`.
+            required:
+                [room, seats, locked_seats, sources, on_stage, invited, hands]
+            properties:
+                room:
+                    $ref: '#/components/schemas/RoomName'
+                seats:
+                    type: [integer, 'null']
+                    description: Numbered seats, or null for an open stage.
+                locked_seats:
+                    type: array
+                    items:
+                        type: integer
+                sources:
+                    type: array
+                    items:
+                        $ref: '#/components/schemas/StageSource'
+                on_stage:
+                    type: array
+                    description: By seat, then by when they came up.
+                    items:
+                        $ref: '#/components/schemas/StageMember'
+                invited:
+                    type: array
+                    items:
+                        $ref: '#/components/schemas/StageMember'
+                hands:
+                    type: array
+                    description: In the order the hands went up.
+                    items:
+                        $ref: '#/components/schemas/StageMember'
+        StageWebhookEvent:
+            type: object
+            required:
+                [
+                    id,
+                    event,
+                    created_at,
+                    project,
+                    room,
+                    identity,
+                    seat,
+                    by,
+                    reason,
+                ]
+            properties:
+                id:
+                    type: string
+                event:
+                    type: string
+                created_at:
+                    type: string
+                    format: date-time
+                project:
+                    type: string
+                room:
+                    $ref: '#/components/schemas/RoomName'
+                identity:
+                    $ref: '#/components/schemas/Identity'
+                seat:
+                    type: [integer, 'null']
+                by:
+                    type: string
+                    description: '`app` when the backend made the change, otherwise the participant who did.'
+                reason:
+                    type: [string, 'null']
         Error:
             type: object
             required: [error]
@@ -2735,6 +5811,9 @@ components:
                             type: [string, 'null']
                 room_end_reason:
                     type: string
+                close_reason:
+                    type: string
+                    description: "room_finished only: max_duration when PiShift closed the room, otherwise LiveKit's reason in lowercase."
                 participant:
                     type: object
                     required: [identity, sid]
