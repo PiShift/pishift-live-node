@@ -2,7 +2,7 @@
   "name": "@pishift/live",
   "version": "1.2.0",
   "description": "Server library for PiShift Live: participant tokens, rooms, calls, stage, lives, audio rooms, meetings, sessions, usage and webhook verification.",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/PiShift/pishift-live-node.git"
@@ -29,7 +29,8 @@
   "files": [
     "dist",
     "README.md",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "LICENSE"
   ],
   "sideEffects": false,
   "scripts": {
@@ -41,13 +42,25 @@
     "sync-openapi": "curl -fsSL https://api.live.pishift.co/api/v1/openapi.yaml -o test/fixtures/openapi.yaml"
   },
   "publishConfig": {
-    "registry": "https://npm.pkg.github.com",
-    "access": "restricted"
+    "access": "public",
+    "provenance": true
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
     "typescript": "^5.7.0",
     "vitest": "^3.0.0",
     "yaml": "^2.6.0"
-  }
+  },
+  "homepage": "https://live.pishift.co/docs/node",
+  "bugs": {
+    "url": "https://github.com/PiShift/pishift-live-node/issues"
+  },
+  "keywords": [
+    "pishift",
+    "livekit",
+    "webrtc",
+    "video",
+    "calls",
+    "live-streaming"
+  ]
 }

@@ -4,14 +4,6 @@ Server library for PiShift Live in Node: give your app's users participant token
 
 ## Install
 
-The package is on PiShift's private GitHub Packages registry. Point the `@pishift` scope at it, using a GitHub token with `read:packages`:
-
-```ini
-# .npmrc
-@pishift:registry=https://npm.pkg.github.com
-//npm.pkg.github.com/:_authToken=${GITHUB_TOKEN}
-```
-
 ```bash
 npm install @pishift/live
 ```
@@ -283,3 +275,7 @@ PISHIFT_LIVE_URL=… PISHIFT_LIVE_KEY=… npm run smoke   # end-to-end against a
 ```
 
 The OpenAPI test fails when the API gains an operation this library has no method for (the recording endpoints are listed there as not yet covered). Pushing a `v*` tag publishes to GitHub Packages.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
