@@ -26,25 +26,27 @@ jobs:
       - run: npm run check
 
   publish:
+    # Publishes to npmjs.com. Uses the NPM_TOKEN secret when set; otherwise
+    # npm trusted publishing (configure PiShift/pishift-live-node, workflow ci.yml).
     if: startsWith(github.ref, 'refs/tags/v')
     needs: test
     runs-on: ubuntu-latest
+    environment: npm
     permissions:
       contents: read
-      packages: write
+      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
         with:
-          node-version: 22
-          registry-url: https://npm.pkg.github.com
-          scope: '@pishift'
+          node-version: 24
+          registry-url: https://registry.npmjs.org
       - name: Tag matches package version
         run: test "v$(node -p 'require("./package.json").version')" = "$GITHUB_REF_NAME"
       - run: npm install --no-audit --no-fund
       - run: npm run build
-      - run: npm publish
+      - run: npm publish --access public --provenance
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
