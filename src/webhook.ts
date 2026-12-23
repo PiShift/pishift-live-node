@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { InvalidSignatureError } from './errors.js';
-import type { AudioRoomWebhookEvent, CallPush, CallWebhookEvent, LiveWebhookEvent, MeetingWebhookEvent, StageWebhookEvent, WebhookEvent } from './types.js';
+import type { AgentWebhookEvent, AudioRoomWebhookEvent, CallPush, CallWebhookEvent, LiveWebhookEvent, MeetingWebhookEvent, StageWebhookEvent, WebhookEvent } from './types.js';
 
 /** Seconds a signature stays valid; older deliveries are refused as replays. */
 export const WEBHOOK_TOLERANCE = 300;
@@ -99,6 +99,11 @@ export function isAudioRoomEvent<T extends AnyEvent>(event: T): event is T & Aud
 /** Narrows a verified webhook to a meeting event (meeting.started, meeting.participant_waiting, …). */
 export function isMeetingEvent<T extends AnyEvent>(event: T): event is T & MeetingWebhookEvent {
     return typeof event.event === 'string' && event.event.startsWith('meeting.') && hasObject(event, 'meeting');
+}
+
+/** Narrows a verified webhook to an agent event (agent.action, agent.handover, agent.transcript, …). */
+export function isAgentEvent<T extends AnyEvent>(event: T): event is T & AgentWebhookEvent {
+    return typeof event.event === 'string' && event.event.startsWith('agent.') && hasObject(event, 'agent');
 }
 
 /** Ringing goes as an APNs VoIP push (for CallKit); stopping as a background push. */

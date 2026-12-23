@@ -10,6 +10,8 @@ export interface Token {
     role: string;
     service: ServiceName;
     expires_at: string;
+    /** Only when the token asked for an `agent`. */
+    agent?: Agent;
 }
 
 export interface CreateTokenParams {
@@ -23,6 +25,8 @@ export interface CreateTokenParams {
     /** Seconds the token is valid for joining (60–21600). */
     ttl?: number;
     service?: ServiceName;
+    /** A voice agent's key: it joins the room when this person does. */
+    agent?: string;
 }
 
 export interface Project {
@@ -125,6 +129,8 @@ export interface ListSessionsParams {
 interface Minutes {
     participant_minutes: number;
     video_participant_minutes: number;
+    /** Minutes voice agents spent in rooms; not part of `participant_minutes`. */
+    agent_minutes?: number;
     peak_participants: number;
 }
 
@@ -312,6 +318,7 @@ export type WebhookEventName =
     | LiveWebhookEventName
     | AudioRoomWebhookEventName
     | MeetingWebhookEventName
+    | AgentWebhookEventName
     | (string & {});
 
 export interface WebhookEvent {
@@ -347,6 +354,8 @@ export interface WebhookEvent {
     audio_room?: AudioRoom;
     /** Meeting events only (their `participant` is a MeetingParticipant): see MeetingWebhookEvent and isMeetingEvent(). */
     meeting?: Meeting;
+    /** Agent events only (their `participant` is who the agent talks to): see AgentWebhookEvent and isAgentEvent(). */
+    agent?: Agent;
 }
 
 /** `meta` of every paged list. */
@@ -669,6 +678,26 @@ export interface MeetingPage {
     meta: PageMeta;
 }
 
+/** A voice agent in one room. */
+export interface Agent {
+    /** This agent in this room; its participant has it as the attribute `agent_id`. */
+    id: string;
+    /** The agent's key in the console, e.g. `support`. */
+    agent: string;
+    room: string;
+    /** `waiting` for someone to join, `starting`, `active` in the room, `ended`, or `failed` (never got in: see `error`). */
+    status: 'waiting' | 'starting' | 'active' | 'ended' | 'failed' | (string & {});
+    /** Its identity in the room, once there. */
+    identity: string | null;
+    end_reason: 'removed' | 'handed_over' | 'room_closed' | 'left' | (string & {}) | null;
+    error: string | null;
+    created_at: string;
+    started_at: string | null;
+    /** When it asked for a person to take over. */
+    handed_over_at: string | null;
+    ended_at: string | null;
+}
+
 // ---------------------------------------------------------------- Typed webhooks
 
 interface WebhookBase<E extends string> {
@@ -808,6 +837,36 @@ export type MeetingWebhookEvent =
     | MeetingParticipantAdmittedEvent
     | MeetingParticipantDeniedEvent;
 
+export type AgentWebhookEventName = 'agent.started' | 'agent.action' | 'agent.handover' | 'agent.ended' | 'agent.transcript';
+
+interface AgentEvent<E extends AgentWebhookEventName> extends WebhookBase<E> {
+    agent: Agent;
+    /** Who the agent talks to, checked against the room; null when that isn't sure. */
+    participant?: { identity: string } | null;
+}
+
+export type AgentStartedEvent = AgentEvent<'agent.started'>;
+/** Sent to the agent's actions URL: answer with JSON within 6 seconds. */
+export interface AgentActionEvent extends AgentEvent<'agent.action'> {
+    action: string;
+    /** What the person said: check it against `participant.identity`. */
+    arguments: Record<string, string | number | boolean>;
+}
+export interface AgentHandoverEvent extends AgentEvent<'agent.handover'> {
+    /** Why it asks for a person, in the agent's own words. */
+    reason: string | null;
+    /** What the agent does next. */
+    after: 'leave' | 'quiet' | (string & {});
+}
+/** Also sent when it never got in: then `agent.status` is `failed`. */
+export type AgentEndedEvent = AgentEvent<'agent.ended'>;
+/** What was said. PiShift Live keeps no copy and sends it once. */
+export interface AgentTranscriptEvent extends AgentEvent<'agent.transcript'> {
+    summary: string | null;
+    messages: { role: 'person' | 'agent'; text: string; at: string; interrupted: boolean }[];
+}
+export type AgentWebhookEvent = AgentStartedEvent | AgentActionEvent | AgentHandoverEvent | AgentEndedEvent | AgentTranscriptEvent;
+
 /**
  * Every webhook this version knows, discriminated by `event`:
  *
@@ -822,4 +881,5 @@ export type PiShiftWebhookEvent =
     | StageWebhookEvent
     | LiveWebhookEvent
     | AudioRoomWebhookEvent
-    | MeetingWebhookEvent;
+    | MeetingWebhookEvent
+    | AgentWebhookEvent;

@@ -1,5 +1,6 @@
 import { Http, type FetchLike } from './http.js';
 import type {
+    Agent,
     AudioRoom,
     AudioRoomJoin,
     AudioRoomMute,
@@ -436,6 +437,35 @@ export class Meetings {
 }
 
 /**
+ * Voice agents in rooms. You describe an agent in the console and name it here by its key.
+ *
+ *   await live.tokens.create({ room: 'support-8841', identity: 'customer-42', role: 'speaker', agent: 'support' }); // joins with the person
+ *   const agent = await live.agents.start('support-8841', 'support'); // or into an open room
+ */
+export class Agents {
+    constructor(private readonly http: Http) {}
+
+    /** The room's latest 50 agents, newest first, those that left included. */
+    async list(room: string): Promise<Agent[]> {
+        return (await this.http.request<Data<Agent[]>>('GET', this.path(room))).data;
+    }
+
+    /** Sends an agent into a room that is already open: `starting`, then `active` (the agent.started webhook). */
+    async start(room: string, agent: string): Promise<Agent> {
+        return (await this.http.request<Data<Agent>>('POST', this.path(room), {}, { agent })).data;
+    }
+
+    /** Takes an agent out, by its `id` in this room; the people stay. Doing it again changes nothing. */
+    async stop(room: string, agentId: string): Promise<Agent> {
+        return (await this.http.request<Data<Agent>>('DELETE', `${this.path(room)}/${seg(agentId)}`)).data;
+    }
+
+    private path(room: string): string {
+        return `/api/v1/rooms/${seg(room)}/agents`;
+    }
+}
+
+/**
  * PiShift Live from a Node backend:
  *
  *   const live = new PiShiftLive({ apiKey: process.env.PISHIFT_LIVE_KEY! });
@@ -451,6 +481,7 @@ export class PiShiftLive {
     readonly lives: Lives;
     readonly audioRooms: AudioRooms;
     readonly meetings: Meetings;
+    readonly agents: Agents;
     private readonly http: Http;
 
     constructor(options: ClientOptions) {
@@ -473,6 +504,7 @@ export class PiShiftLive {
         this.lives = new Lives(this.http);
         this.audioRooms = new AudioRooms(this.http);
         this.meetings = new Meetings(this.http);
+        this.agents = new Agents(this.http);
     }
 
     /** The project this key belongs to, with its services, roles and limits. */

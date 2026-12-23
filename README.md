@@ -1,6 +1,6 @@
 # @pishift/live
 
-Server library for PiShift Live in Node: give your app's users participant tokens, manage live rooms, calls, stages, lives, audio rooms and meetings, read session history and usage, and verify webhooks. TypeScript, no dependencies, ESM and CommonJS, Node 18+.
+Server library for PiShift Live in Node: give your app's users participant tokens, manage live rooms, calls, stages, lives, audio rooms, meetings and voice agents, read session history and usage, and verify webhooks. TypeScript, no dependencies, ESM and CommonJS, Node 18+.
 
 ## Install
 
@@ -160,6 +160,34 @@ await live.meetings.end(meeting.id);    // once it is live
 await live.meetings.list({ state: 'open', from: '2026-12-01' });
 ```
 
+### Voice agents
+
+An agent you described in the console joins a room, talks with one person, and asks your backend for what it doesn't know:
+
+```ts
+// The agent joins when the customer does
+const { token, url } = await live.tokens.create({ room: 'support-8841', identity: 'customer-42', role: 'speaker', agent: 'support' });
+
+const agent = await live.agents.start('support-8841', 'support'); // or into a room that is already open
+await live.agents.stop('support-8841', agent.id);                 // the people stay
+await live.agents.list('support-8841');
+```
+
+Its questions arrive at your **actions URL**, signed like a webhook. Answer with JSON within 6 seconds:
+
+```ts
+import { verifyWebhook, type AgentActionEvent } from '@pishift/live';
+
+app.post('/agent/actions', express.raw({ type: 'application/json' }), async (req, res) => {
+    const event = verifyWebhook<AgentActionEvent>(req.body, req.header('X-PiShift-Signature'), process.env.PISHIFT_LIVE_WEBHOOK_SECRET!);
+
+    // participant.identity is who is really in the room; the arguments are only what they said
+    const order = await orders.find(event.arguments.order_number, { customer: event.participant?.identity });
+    if (!order) return res.status(404).json({ error: 'No order has this number' });
+    res.json({ status: order.status });
+});
+```
+
 ### Errors
 
 Every API error is a `PiShiftLiveError` with `code` (the API's code), `status` and, for validation, `fields`:
@@ -235,7 +263,7 @@ if (isCallEvent(event)) {
 }
 ```
 
-### Stage, live, audio room and meeting webhooks
+### Stage, live, audio room, meeting and agent webhooks
 
 | Events | Guard | Typed fields |
 |---|---|---|
@@ -243,6 +271,7 @@ if (isCallEvent(event)) {
 | `live.started`, `live.ended` | `isLiveEvent()` | `live` |
 | `audio_room.opened`, `audio_room.closed` | `isAudioRoomEvent()` | `audio_room` |
 | `meeting.started`, `meeting.ended`, `meeting.participant_waiting`, `meeting.participant_admitted`, `meeting.participant_denied` | `isMeetingEvent()` | `meeting`, and `participant` on the participant events |
+| `agent.started`, `agent.handover`, `agent.ended`, `agent.transcript` | `isAgentEvent()` | `agent`, `participant` (who it talks to), `reason` and `after` on a handover, `summary` and `messages` on the transcript |
 
 For one discriminated union of every event, ask `verifyWebhook` for `PiShiftWebhookEvent` and switch on `event.event`:
 

@@ -17,6 +17,9 @@ info:
         - **Pagination:** list endpoints that page take `page` and `per_page` and return `meta`.
         - **Webhooks:** PiShift Live posts room events to the project's webhook URL, signed with
           the project's webhook secret (see `webhooks`).
+        - **Libraries:** [`pishift/live-php`](https://packagist.org/packages/pishift/live-php) (Composer),
+          [`@pishift/live`](https://www.npmjs.com/package/@pishift/live) (npm) and, for the app,
+          [`pishift_live`](https://pub.dev/packages/pishift_live) (Flutter) wrap this API. All are MIT licensed.
     contact:
         name: PiShift
         url: https://pishift.co
@@ -42,6 +45,8 @@ tags:
       description: Live streams, one host broadcasting to an audience.
     - name: Recordings
       description: Room recordings uploaded to the project's own S3-compatible bucket.
+    - name: Agents
+      description: AI voice agents sent into rooms.
     - name: Stage
       description: Who is on a room's stage (may publish) and who is in the audience; raised hands, invitations and seats.
     - name: Sessions
@@ -189,7 +194,7 @@ paths:
                             schema:
                                 $ref: '#/components/schemas/Error'
                 '422':
-                    description: Invalid request (`validation_failed`), unknown role (`unknown_role`), a service not available yet (`service_unavailable`) or a room starting with `call_`, which belongs to the calls API (`reserved_room`).
+                    description: Invalid request (`validation_failed`), unknown role (`unknown_role`), unknown agent (`unknown_agent`), a service not available yet (`service_unavailable`) or a room starting with `call_`, which belongs to the calls API (`reserved_room`).
                     content:
                         application/json:
                             schema:
@@ -199,7 +204,7 @@ paths:
                                     code: unknown_role
                                     message: This project has no role "teacher".
                 '429':
-                    description: The room is full (`room_full`), the project has too many live rooms (`too_many_rooms`) or too many requests (`too_many_requests`).
+                    description: The room is full (`room_full`), the project has too many live rooms (`too_many_rooms`), too many agents (`too_many_agents`) or too many requests (`too_many_requests`).
                     content:
                         application/json:
                             schema:
@@ -1324,6 +1329,127 @@ paths:
                         application/json:
                             schema:
                                 $ref: '#/components/schemas/Error'
+
+    /api/v1/rooms/{room}/agents:
+        parameters:
+            - $ref: '#/components/parameters/Room'
+        get:
+            tags: [Agents]
+            operationId: listRoomAgents
+            summary: A room's agents
+            description: 'The latest 50, newest first, those that left included.'
+            responses:
+                '200':
+                    description: The agents.
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data:
+                                        type: array
+                                        items:
+                                            $ref: '#/components/schemas/Agent'
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+                '403':
+                    description: 'AI agents are switched off for the project (`service_disabled`).'
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+        post:
+            tags: [Agents]
+            operationId: startAgent
+            summary: Send an agent into a room
+            description: "Sends one of the project's agents into an open room, named by the key it has in your console. It is `starting` until it is in the room, usually a second or two, then `active`. To have it join together with a person, pass `agent` when you create their token instead."
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            required: [agent]
+                            properties:
+                                agent:
+                                    type: string
+                                    maxLength: 32
+                                    description: "The agent's key."
+                        example:
+                            agent: support
+            responses:
+                '201':
+                    $ref: '#/components/responses/OneAgent'
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+                '402':
+                    description: "The project's plan has no minutes left (`quota_exceeded`) or no active subscription (`subscription_inactive`)."
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                '403':
+                    description: 'AI agents are switched off for the project (`service_disabled`).'
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                '404':
+                    description: 'The room is not open (`room_not_found`).'
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                '409':
+                    description: 'This agent is already in the room (`agent_already_in_room`).'
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                '422':
+                    description: 'Invalid input, no such agent (`unknown_agent`), or agents not available on this server (`service_unavailable`).'
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                '429':
+                    description: 'The project already has 10 agents in its rooms (`too_many_agents`).'
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                '503':
+                    description: 'The agent could not be sent (`agent_unavailable`). Try again in a minute.'
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+
+    /api/v1/rooms/{room}/agents/{agent}:
+        parameters:
+            - $ref: '#/components/parameters/Room'
+            - $ref: '#/components/parameters/AgentId'
+        delete:
+            tags: [Agents]
+            operationId: stopAgent
+            summary: Take an agent out of a room
+            description: 'The people in the room stay. Taking out an agent that already left changes nothing.'
+            responses:
+                '200':
+                    $ref: '#/components/responses/OneAgent'
+                '401':
+                    $ref: '#/components/responses/Unauthenticated'
+                '403':
+                    description: 'AI agents are switched off for the project (`service_disabled`).'
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                '404':
+                    $ref: '#/components/responses/NotFound'
+                '503':
+                    $ref: '#/components/responses/MediaUnavailable'
 
     /api/v1/rooms:
         get:
@@ -3708,6 +3834,214 @@ webhooks:
             responses:
                 '2XX':
                     description: Received. Anything else is retried with backoff.
+    agent.started:
+        post:
+            summary: 'An agent is in a room'
+            operationId: webhookAgentStarted
+            description: 'Sent once, when the agent joined and is about to greet.'
+            parameters:
+                - $ref: '#/components/parameters/SignatureHeader'
+                - $ref: '#/components/parameters/EventHeader'
+                - $ref: '#/components/parameters/DeliveryHeader'
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/AgentWebhookEvent'
+                        example:
+                            id: 'agent_01kc4q1m2n3b4v5c6x7z8a9s0d_started'
+                            event: 'agent.started'
+                            created_at: '2026-12-24T09:02:10.480Z'
+                            project: 'acme'
+                            agent:
+                                id: '01kc4q1m2n3b4v5c6x7z8a9s0d'
+                                agent: 'support'
+                                room: 'support-8841'
+                                status: 'active'
+                                identity: 'agent-AJ_7dK2mQ9x'
+                                end_reason: null
+                                error: null
+                                created_at: '2026-12-24T09:00:00+00:00'
+                                started_at: '2026-12-24T09:00:02+00:00'
+                                handed_over_at: null
+                                ended_at: null
+            responses:
+                '2XX':
+                    description: Received. Anything else is retried with backoff.
+    agent.action:
+        post:
+            summary: 'An agent asks your backend something'
+            operationId: webhookAgentAction
+            description: "Sent to the agent's **actions URL**, not the webhook URL, while the person waits on the line: once, with 6 seconds to answer. Whatever JSON you answer (up to 8,000 bytes) is given to the agent. A 4xx with `error` tells it why not. `participant` is who the agent is talking to, checked against the room, or `null`; `arguments` are what they said, so check them against that person."
+            parameters:
+                - $ref: '#/components/parameters/SignatureHeader'
+                - $ref: '#/components/parameters/EventHeader'
+                - $ref: '#/components/parameters/DeliveryHeader'
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/AgentWebhookEvent'
+                        example:
+                            id: 'action_01kc4q2w8e5r7t9y1u3i5o7p9a'
+                            event: 'agent.action'
+                            created_at: '2026-12-24T09:00:41.120Z'
+                            project: 'acme'
+                            agent:
+                                id: '01kc4q1m2n3b4v5c6x7z8a9s0d'
+                                agent: 'support'
+                                room: 'support-8841'
+                                status: 'active'
+                                identity: 'agent-AJ_7dK2mQ9x'
+                                end_reason: null
+                                error: null
+                                created_at: '2026-12-24T09:00:00+00:00'
+                                started_at: '2026-12-24T09:00:02+00:00'
+                                handed_over_at: null
+                                ended_at: null
+                            participant:
+                                identity: 'customer-42'
+                            action: 'order_status'
+                            arguments:
+                                order_number: '4512'
+            responses:
+                '200':
+                    description: 'The answer: any JSON.'
+                    content:
+                        application/json:
+                            schema: {}
+                            example:
+                                status: left the restaurant
+                                arrives_in_minutes: 10
+                '4XX':
+                    description: 'A refusal the agent can pass on.'
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                properties:
+                                    error:
+                                        type: string
+                            example:
+                                error: No order has this number
+    agent.handover:
+        post:
+            summary: 'An agent asks for a person'
+            operationId: webhookAgentHandover
+            description: 'Sent once per agent. `after` says what the agent does next: `leave` the room, or stay `quiet` in it.'
+            parameters:
+                - $ref: '#/components/parameters/SignatureHeader'
+                - $ref: '#/components/parameters/EventHeader'
+                - $ref: '#/components/parameters/DeliveryHeader'
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/AgentWebhookEvent'
+                        example:
+                            id: 'agent_01kc4q1m2n3b4v5c6x7z8a9s0d_handover'
+                            event: 'agent.handover'
+                            created_at: '2026-12-24T09:02:10.480Z'
+                            project: 'acme'
+                            agent:
+                                id: '01kc4q1m2n3b4v5c6x7z8a9s0d'
+                                agent: 'support'
+                                room: 'support-8841'
+                                status: 'active'
+                                identity: 'agent-AJ_7dK2mQ9x'
+                                end_reason: null
+                                error: null
+                                created_at: '2026-12-24T09:00:00+00:00'
+                                started_at: '2026-12-24T09:00:02+00:00'
+                                handed_over_at: '2026-12-24T09:02:10+00:00'
+                                ended_at: null
+                            participant:
+                                identity: 'customer-42'
+                            reason: "Wants a refund for yesterday's order."
+                            after: 'leave'
+            responses:
+                '2XX':
+                    description: Received. Anything else is retried with backoff.
+    agent.ended:
+        post:
+            summary: 'An agent is gone'
+            operationId: webhookAgentEnded
+            description: 'Sent once, also for an agent that never got in: then `status` is `failed` and `error` says why.'
+            parameters:
+                - $ref: '#/components/parameters/SignatureHeader'
+                - $ref: '#/components/parameters/EventHeader'
+                - $ref: '#/components/parameters/DeliveryHeader'
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/AgentWebhookEvent'
+                        example:
+                            id: 'agent_01kc4q1m2n3b4v5c6x7z8a9s0d_ended'
+                            event: 'agent.ended'
+                            created_at: '2026-12-24T09:02:10.480Z'
+                            project: 'acme'
+                            agent:
+                                id: '01kc4q1m2n3b4v5c6x7z8a9s0d'
+                                agent: 'support'
+                                room: 'support-8841'
+                                status: 'ended'
+                                identity: 'agent-AJ_7dK2mQ9x'
+                                end_reason: 'room_closed'
+                                error: null
+                                created_at: '2026-12-24T09:00:00+00:00'
+                                started_at: '2026-12-24T09:00:02+00:00'
+                                handed_over_at: null
+                                ended_at: '2026-12-24T09:02:18+00:00'
+            responses:
+                '2XX':
+                    description: Received. Anything else is retried with backoff.
+    agent.transcript:
+        post:
+            summary: 'What was said to an agent'
+            operationId: webhookAgentTranscript
+            description: 'Sent once per agent, around the time it leaves. PiShift Live keeps no copy: the text is erased when you answer 2xx, or after the last retry.'
+            parameters:
+                - $ref: '#/components/parameters/SignatureHeader'
+                - $ref: '#/components/parameters/EventHeader'
+                - $ref: '#/components/parameters/DeliveryHeader'
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/AgentWebhookEvent'
+                        example:
+                            id: 'agent_01kc4q1m2n3b4v5c6x7z8a9s0d_transcript'
+                            event: 'agent.transcript'
+                            created_at: '2026-12-24T09:02:10.480Z'
+                            project: 'acme'
+                            agent:
+                                id: '01kc4q1m2n3b4v5c6x7z8a9s0d'
+                                agent: 'support'
+                                room: 'support-8841'
+                                status: 'ended'
+                                identity: 'agent-AJ_7dK2mQ9x'
+                                end_reason: 'room_closed'
+                                error: null
+                                created_at: '2026-12-24T09:00:00+00:00'
+                                started_at: '2026-12-24T09:00:02+00:00'
+                                handed_over_at: null
+                                ended_at: '2026-12-24T09:02:18+00:00'
+                            participant:
+                                identity: 'customer-42'
+                            summary: 'سأل الزبون عن طلبه رقم 4512، وأخبره الوكيل أنه يصل بعد عشر دقائق.'
+                            messages:
+                                - role: agent
+                                  text: 'مرحبا بيك، كيف نگد نعاونك؟'
+                                  at: '2026-12-24T09:00:03.120+00:00'
+                                  interrupted: false
+                                - role: person
+                                  text: 'وين وصل طلبي؟'
+                                  at: '2026-12-24T09:00:08.450+00:00'
+                                  interrupted: false
+            responses:
+                '2XX':
+                    description: Received. Anything else is retried with backoff.
     recording.started:
         post:
             summary: 'A recording started'
@@ -4358,6 +4692,14 @@ components:
             schema:
                 type: string
                 pattern: '^[0-9A-Za-z]{26}$'
+        AgentId:
+            name: agent
+            in: path
+            required: true
+            description: The `id` you got when the agent was sent, not its key.
+            schema:
+                type: string
+                pattern: '^[0-9A-Za-z]{26}$'
         RecordingStatus:
             name: status
             in: query
@@ -4545,6 +4887,29 @@ components:
                         error:
                             code: unauthenticated
                             message: A valid API key is required.
+        OneAgent:
+            description: The agent.
+            content:
+                application/json:
+                    schema:
+                        type: object
+                        required: [data]
+                        properties:
+                            data:
+                                $ref: '#/components/schemas/Agent'
+                    example:
+                        data:
+                            id: 01kc4q2w8e5r7t9y1u3i5o7p9a
+                            agent: support
+                            room: class-17
+                            status: starting
+                            identity: null
+                            end_reason: null
+                            error: null
+                            created_at: '2026-12-24T09:00:00+00:00'
+                            started_at: null
+                            handed_over_at: null
+                            ended_at: null
         OneRecording:
             description: The recording.
             content:
@@ -4971,6 +5336,56 @@ components:
                     oneOf:
                         - $ref: '#/components/schemas/LiveJoin'
                         - type: 'null'
+        Agent:
+            type: object
+            required:
+                [
+                    id,
+                    agent,
+                    room,
+                    status,
+                    identity,
+                    end_reason,
+                    error,
+                    created_at,
+                    started_at,
+                    handed_over_at,
+                    ended_at,
+                ]
+            properties:
+                id:
+                    type: string
+                    description: This agent in this room. Its participant carries it as the attribute `agent_id`.
+                agent:
+                    type: string
+                    description: The agent's key.
+                room:
+                    $ref: '#/components/schemas/RoomName'
+                status:
+                    type: string
+                    enum: [waiting, starting, active, ended, failed]
+                    description: '`waiting` (asked for with a token, comes when someone joins), `starting`, `active` (in the room), `ended`, or `failed` (never got in; `error` says why).'
+                identity:
+                    type: [string, 'null']
+                    description: Its identity in the room, once there.
+                end_reason:
+                    type: [string, 'null']
+                    enum: [removed, handed_over, room_closed, left, null]
+                error:
+                    type: [string, 'null']
+                created_at:
+                    type: string
+                    format: date-time
+                started_at:
+                    type: [string, 'null']
+                    format: date-time
+                handed_over_at:
+                    type: [string, 'null']
+                    format: date-time
+                    description: When it asked for a person to take over.
+                ended_at:
+                    type: [string, 'null']
+                    format: date-time
         Recording:
             type: object
             required:
@@ -5026,6 +5441,72 @@ components:
                 ended_at:
                     type: [string, 'null']
                     format: date-time
+        AgentWebhookEvent:
+            type: object
+            required: [id, event, created_at, project, agent]
+            properties:
+                id:
+                    type: string
+                event:
+                    type: string
+                    enum:
+                        [
+                            agent.started,
+                            agent.action,
+                            agent.handover,
+                            agent.ended,
+                            agent.transcript,
+                        ]
+                created_at:
+                    type: string
+                    format: date-time
+                project:
+                    type: string
+                agent:
+                    $ref: '#/components/schemas/Agent'
+                participant:
+                    type: [object, 'null']
+                    description: Who the agent is talking to.
+                    required: [identity]
+                    properties:
+                        identity:
+                            $ref: '#/components/schemas/Identity'
+                action:
+                    type: string
+                    description: 'On `agent.action`: the name of the action.'
+                arguments:
+                    type: object
+                    description: 'On `agent.action`: only what the action declares.'
+                    additionalProperties:
+                        type: [string, number, integer, boolean]
+                reason:
+                    type: [string, 'null']
+                    description: "On `agent.handover`: the agent's own words."
+                after:
+                    type: string
+                    enum: [leave, quiet]
+                    description: 'On `agent.handover`: what the agent does next.'
+                summary:
+                    type: [string, 'null']
+                    description: "On `agent.transcript`: one or two sentences by the agent's model."
+                messages:
+                    type: array
+                    description: 'On `agent.transcript`: what was said, in order.'
+                    items:
+                        type: object
+                        required: [role, text, at, interrupted]
+                        properties:
+                            role:
+                                type: string
+                                enum: [person, agent]
+                            text:
+                                type: string
+                            at:
+                                type: string
+                                format: date-time
+                            interrupted:
+                                type: boolean
+                                description: The person spoke over it.
         RecordingWebhookEvent:
             type: object
             required: [id, event, created_at, project, recording]
@@ -5330,6 +5811,10 @@ components:
                         - $ref: '#/components/schemas/Service'
                         - type: 'null'
                     default: rooms
+                agent:
+                    type: [string, 'null']
+                    maxLength: 32
+                    description: "The key of one of the project's voice agents: it joins the room when this person does. Refused with `unknown_agent` or, when AI agents are off, `service_disabled`."
 
         Token:
             type: object
@@ -5353,6 +5838,9 @@ components:
                 expires_at:
                     type: string
                     format: date-time
+                agent:
+                    $ref: '#/components/schemas/Agent'
+                    description: 'Only when the request asked for an `agent`: `waiting`, or already in the room.'
 
         Room:
             type: object
@@ -5531,6 +6019,7 @@ components:
                     type: integer
                 participants:
                     type: integer
+                    description: People who joined; voice agents are not counted.
             additionalProperties: true
 
         ParticipantSession:
@@ -5539,6 +6028,7 @@ components:
                 [
                     identity,
                     role,
+                    kind,
                     joined_at,
                     left_at,
                     duration_seconds,
@@ -5551,6 +6041,10 @@ components:
                     type: string
                 role:
                     type: [string, 'null']
+                kind:
+                    type: string
+                    description: '`standard` for a person in an app, `agent` for a voice agent, `sip` for someone on the phone.'
+                    examples: [standard, agent]
                 joined_at:
                     type: string
                     format: date-time
@@ -5589,6 +6083,7 @@ components:
                 [
                     participant_minutes,
                     video_participant_minutes,
+                    agent_minutes,
                     peak_participants,
                 ]
             properties:
@@ -5597,6 +6092,9 @@ components:
                 video_participant_minutes:
                     type: number
                     description: Minutes spent in rooms where video was published.
+                agent_minutes:
+                    type: number
+                    description: Minutes voice agents spent in rooms. Not part of `participant_minutes`.
                 peak_participants:
                     type: integer
                     description: The biggest single room.
