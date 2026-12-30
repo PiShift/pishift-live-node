@@ -57,7 +57,7 @@ describe('typed webhook events', () => {
         'stage.hand_raised', 'stage.hand_lowered', 'stage.invited', 'stage.invite_refused', 'stage.invite_cancelled', 'stage.joined', 'stage.left',
         'live.started', 'live.ended',
         'audio_room.opened', 'audio_room.closed',
-        'meeting.started', 'meeting.ended', 'meeting.participant_waiting', 'meeting.participant_admitted', 'meeting.participant_denied',
+        'meeting.started', 'meeting.ended', 'meeting.participant_waiting', 'meeting.participant_admitted', 'meeting.participant_denied', 'agent.started', 'agent.action', 'agent.handover', 'agent.ended', 'agent.transcript',
     ];
 
     it('covers every documented webhook but recordings', () => {

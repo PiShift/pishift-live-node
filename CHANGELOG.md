@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.0 - unreleased
+
+- Voice agents: `live.agents.start()`, `stop()` and `list()`, with an `Agent` type; `live.tokens.create({ …, agent: 'support' })` has an agent join with the person.
+- Webhooks: typed `agent.*` events (`AgentWebhookEvent`, one type per event) and the guard `isAgentEvent()`. `verifyWebhook()` also checks the `agent.action` requests to your actions URL (`AgentActionEvent`).
+- `agent_minutes` in usage.
+
 ## 1.2.0 - 2026-12-13
 
 - Stage: `live.stage.get()`, `update()`, `lockSeat()`, `unlockSeat()`, `invite()`, `bring()`, `sendBack()` and `lowerHand()`, with `Stage`, `StageMember` and `StageSource` types. The participant-token stage calls (raise a hand, answer an invitation, step down) are for apps, not this library.

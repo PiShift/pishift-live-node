@@ -59,6 +59,9 @@ const METHODS: Record<string, [string | null, string]> = {
     denyMeetingParticipant: ['meetings', 'deny'],
     muteMeetingParticipant: ['meetings', 'mute'],
     removeMeetingParticipant: ['meetings', 'remove'],
+    listRoomAgents: ['agents', 'list'],
+    startAgent: ['agents', 'start'],
+    stopAgent: ['agents', 'stop'],
 };
 
 /**
